@@ -254,9 +254,11 @@ export function ProviderCard({
             label="Pool empty"
             title="When every account is out at once, at the current burn rate."
           >
-            {projection.poolEmpty === null
-              ? `Not by ${outlookEnd}`
-              : when(projection.poolEmpty, now)}
+            {projection.poolEmpty !== null
+              ? when(projection.poolEmpty, now)
+              : burn.known
+                ? `Not by ${outlookEnd}`
+                : "Measuring"}
           </Stat>
           <Stat
             label="First empty"
@@ -267,9 +269,11 @@ export function ProviderCard({
                 : name(byIndex(projection.firstEmpty.authIndex))
             }
           >
-            {projection.firstEmpty === null
-              ? `Not by ${outlookEnd}`
-              : `in ${duration(projection.firstEmpty.t - now)}`}
+            {projection.firstEmpty !== null
+              ? `in ${duration(projection.firstEmpty.t - now)}`
+              : burn.known
+                ? `Not by ${outlookEnd}`
+                : "Measuring"}
           </Stat>
           <Stat label="Next reset" title="The next weekly limit to reset and what it gives back.">
             {projection.nextReset === null
