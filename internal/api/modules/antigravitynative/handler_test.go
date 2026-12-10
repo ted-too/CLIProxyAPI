@@ -243,6 +243,9 @@ func TestGenerationUsesSchedulerAffinityAndPublishesUsage(t *testing.T) {
 	if got := ojson.NewDocString(first.body).Get("project").String(); got != tokenProject(first.token) {
 		t.Fatalf("project %q for token %q", got, first.token)
 	}
+	if first.ua != "antigravity/cli/1.5.27 (aidev_client; os_type=darwin)" {
+		t.Fatalf("the client's own user agent must reach upstream, got %q", first.ua)
+	}
 	if got := ojson.NewDocString(first.body).Get("requestId").String(); got != "agent/conv-1/1" {
 		t.Fatalf("requestId changed: %q", got)
 	}
@@ -369,6 +372,9 @@ func TestControlCallsUseStableCredentialAndSkipUsage(t *testing.T) {
 		call := f.upstream.last(t)
 		if call.token != tokenA {
 			t.Fatalf("control call %d used %q", i, call.token)
+		}
+		if call.ua != "antigravity/cli/1.5.27 (aidev_client; os_type=darwin)" {
+			t.Fatalf("control call user agent %q", call.ua)
 		}
 		if got := ojson.NewDocString(call.body).Get("project").String(); got != "proj-a" {
 			t.Fatalf("project %q", got)

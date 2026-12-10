@@ -334,6 +334,37 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	st.Requests++
 }
 
+// warmWindow is how long after its last request a conversation's cache can
+// still be warm on the credential that served it.
+const warmWindow = time.Hour
+
+// LastCredential implements auth.SessionHistorySource: the credential that
+// most recently served the conversation, if that was within warmWindow.
+// Conversation state is restored from the KV store, so this still answers
+// after a restart, when the in-memory affinity bindings are gone.
+func (t *Tracker) LastCredential(sessionID string, now time.Time) (string, bool) {
+	if t == nil || sessionID == "" {
+		return "", false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.sessions[sessionID]
+	if s == nil {
+		return "", false
+	}
+	var authID string
+	var last time.Time
+	for _, st := range s.Models {
+		if st != nil && st.LastAt.After(last) {
+			authID, last = st.LastAuth, st.LastAt
+		}
+	}
+	if authID == "" || now.Sub(last) > warmWindow {
+		return "", false
+	}
+	return authID, true
+}
+
 func dateOf(at time.Time) string { return at.UTC().Format("2006-01-02") }
 
 func (t *Tracker) dayLocked(date, authID string) *dayAccount {

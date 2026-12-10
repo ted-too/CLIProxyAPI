@@ -8,6 +8,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/kvstore"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -44,5 +45,6 @@ func (s *Service) shutdownKVStore() error {
 	s.kvStoreManaged.Store(false)
 	// Last chance to write cache tallies before the store closes.
 	cachehealth.Default().Flush(context.Background())
+	quota.Default().Flush(context.Background())
 	return kvstore.ShutdownLocal()
 }

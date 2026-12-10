@@ -5,12 +5,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/kvstore"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -718,4 +720,62 @@ type liveCountingSource struct{ *countingSource }
 
 func (l *liveCountingSource) Observe(auth *coreauth.Auth) ([]Window, time.Time) {
 	return nil, auth.Quota.ObservedAt
+}
+
+func TestStateSurvivesARestartWithoutNewReads(t *testing.T) {
+	if errConfigure := kvstore.ConfigureLocal(true, filepath.Join(t.TempDir(), "kv.db")); errConfigure != nil {
+		t.Fatalf("configure kv: %v", errConfigure)
+	}
+	t.Cleanup(func() { _ = kvstore.ShutdownLocal() })
+	ctx := context.Background()
+	auth := &coreauth.Auth{ID: "claude-1", Provider: "claude"}
+	creds := &fakeCreds{auths: []*coreauth.Auth{auth}}
+	clock := testNow
+	var clockMu sync.Mutex
+	now := func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	advance := func(d time.Duration) { clockMu.Lock(); clock = clock.Add(d); clockMu.Unlock() }
+
+	source := &countingSource{done: make(chan struct{}, 16)}
+	first := NewTracker(source)
+	first.now = now
+	first.Bind(creds, nil)
+	first.RefreshAll(ctx, true)
+	<-source.done
+	// Some measured pace on a session window, learned from later usage.
+	first.mu.Lock()
+	first.burn["claude-1|five_hour"] = &burnState{at: testNow, used: 40, rate: 1.5, rateAt: testNow}
+	first.mu.Unlock()
+	first.Flush(ctx)
+
+	// A new process two minutes later restores instead of reading.
+	advance(2 * time.Minute)
+	fresh := &countingSource{done: make(chan struct{}, 16)}
+	second := NewTracker(fresh)
+	second.now = now
+	second.Bind(creds, nil)
+	second.Start(ctx)
+	if fresh.count() != 0 {
+		t.Fatalf("reads at startup with fresh stored state = %d", fresh.count())
+	}
+	if out := second.ResetOutlook(auth, "m", now()); !out.Known || out.Basis != coreauth.ResetBasisWindowReset {
+		t.Fatalf("restored outlook %+v", out)
+	}
+	second.mu.RLock()
+	pace := second.burn["claude-1|five_hour"]
+	second.mu.RUnlock()
+	if pace == nil || pace.rate != 1.5 {
+		t.Fatalf("restored pace %+v", pace)
+	}
+
+	// Stored state older than the read interval is refreshed at startup.
+	advance(DefaultInterval)
+	stale := &countingSource{done: make(chan struct{}, 16)}
+	third := NewTracker(stale)
+	third.now = now
+	third.Bind(creds, nil)
+	third.Start(ctx)
+	stale.await(t)
+	if stale.count() != 1 {
+		t.Fatalf("reads at startup with old stored state = %d", stale.count())
+	}
 }

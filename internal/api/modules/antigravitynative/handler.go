@@ -134,6 +134,7 @@ func (h *Handler) Handle(c *gin.Context) {
 	ctx, cancel := h.base.GetContextWithCancel(h, c, context.Background())
 	defer cancel()
 	ctx = handlers.EnrichContextWithSessionHierarchy(ctx, headers, body, nil)
+	ctx = helps.WithAntigravityNativeUserAgent(ctx, c.Request.UserAgent())
 	if h.cfg != nil {
 		if cfg := h.cfg(); cfg != nil && coreauth.RequestScopedErrorConfigFromContext(ctx) == nil {
 			ctx = coreauth.WithRequestScopedErrorConfig(ctx, cfg)

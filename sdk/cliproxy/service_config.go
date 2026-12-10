@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/cachehealth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
@@ -138,7 +139,7 @@ func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth
 	case "fill-first":
 		selector = &coreauth.FillFirstSelector{}
 	case "soonest-reset":
-		selector = &coreauth.SoonestResetSelector{Source: quota.Default()}
+		selector = &coreauth.SoonestResetSelector{Source: quota.Default(), History: cachehealth.Default()}
 	default:
 		selector = &coreauth.RoundRobinSelector{}
 	}

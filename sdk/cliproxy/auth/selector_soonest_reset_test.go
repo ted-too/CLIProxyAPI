@@ -163,3 +163,62 @@ func TestSoonestResetSelectorBreaksTiesOnNextDeadline(t *testing.T) {
 		t.Fatalf("pick = %q, want b", got)
 	}
 }
+
+type fakeHistory map[string]string
+
+func (f fakeHistory) LastCredential(sessionID string, _ time.Time) (string, bool) {
+	authID, ok := f[sessionID]
+	return authID, ok
+}
+
+func TestSoonestResetSelectorReturnsSessionToItsCredential(t *testing.T) {
+	source := &fakeOutlooks{outlooks: map[string]ResetOutlook{"a": dated(10 * time.Hour), "b": dated(90 * time.Hour)}}
+	session := func(id string) cliproxyexecutor.Options {
+		headers := http.Header{}
+		headers.Set("X-Session-ID", id)
+		return cliproxyexecutor.Options{Headers: headers, Metadata: map[string]any{}}
+	}
+	auths := soonestTestAuths("a", "b")
+
+	// Learn how the session is named, exactly as the usage records name it.
+	probe := &probeHistory{}
+	pickID(t, &SoonestResetSelector{Source: source, History: probe}, session("s1"), auths)
+	if probe.seen == "" {
+		t.Fatal("history was not asked about the session")
+	}
+
+	selector := &SoonestResetSelector{Source: source, History: fakeHistory{probe.seen: "b"}}
+	// "a" ranks first, but this session's cache is on "b".
+	if got := pickID(t, selector, session("s1"), auths); got != "b" {
+		t.Fatalf("pick = %q, want b", got)
+	}
+	// Other sessions and requests without a session are ranked as usual.
+	if got := pickID(t, selector, session("s2"), auths); got != "a" {
+		t.Fatalf("unknown session pick = %q, want a", got)
+	}
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, auths); got != "a" {
+		t.Fatalf("no-session pick = %q, want a", got)
+	}
+	// Near its session limit the account still keeps its own conversation...
+	source.set("b", ResetOutlook{Known: true, Blocked: true, Basis: ResetBasisNearLimit})
+	if got := pickID(t, selector, session("s1"), auths); got != "b" {
+		t.Fatalf("near-limit pick = %q, want b", got)
+	}
+	// ...but not once it is used up.
+	source.set("b", ResetOutlook{Known: true, Blocked: true, Basis: ResetBasisExhausted})
+	if got := pickID(t, selector, session("s1"), auths); got != "a" {
+		t.Fatalf("exhausted pick = %q, want a", got)
+	}
+	// A credential that is no longer a candidate is ignored.
+	gone := &SoonestResetSelector{Source: source, History: fakeHistory{probe.seen: "removed"}}
+	if got := pickID(t, gone, session("s1"), auths); got != "a" {
+		t.Fatalf("missing-credential pick = %q, want a", got)
+	}
+}
+
+type probeHistory struct{ seen string }
+
+func (p *probeHistory) LastCredential(sessionID string, _ time.Time) (string, bool) {
+	p.seen = sessionID
+	return "", false
+}

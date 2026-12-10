@@ -83,19 +83,27 @@ func (t *Tracker) Bind(creds Credentials, cfg func() *config.Config) {
 	t.mu.Unlock()
 }
 
-// Start reads every credential once and keeps ctx for later demand-driven
-// reads. It returns once that first read has finished or startupWait has
-// passed, whichever comes first, so the first sessions after a restart are
-// not bound to a credential before any quota data exists. The reads
-// themselves are never cut short. Calling it more than once is safe.
+// Start restores stored state, reads the credentials that state does not
+// cover, and keeps ctx for later demand-driven reads. A restart shortly after
+// a read therefore makes no upstream call at all. It returns once those
+// first reads have finished or startupWait has passed, whichever comes
+// first, so the first sessions after a restart are not bound to a credential
+// before any quota data exists. The reads themselves are never cut short.
+// Calling it more than once is safe.
 func (t *Tracker) Start(ctx context.Context) {
 	t.startOnce.Do(func() {
 		t.mu.Lock()
 		t.ctx = ctx
 		t.mu.Unlock()
+		t.mu.RLock()
+		creds := t.creds
+		t.mu.RUnlock()
+		if creds != nil {
+			t.restore(ctx, creds.List())
+		}
 		first := make(chan struct{})
 		go func() {
-			t.RefreshAll(ctx, true)
+			t.refreshAll(ctx, true, true)
 			close(first)
 		}()
 		wait := time.NewTimer(startupWait)
@@ -256,6 +264,7 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 		snapshot.BankedResets = []BankedReset{}
 	}
 	t.snapshots[auth.ID] = snapshot
+	go t.save(ctx, auth.ID)
 }
 
 // Put stores a snapshot directly (tests and custom feeders).

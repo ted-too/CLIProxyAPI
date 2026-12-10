@@ -131,3 +131,36 @@ func TestFlushCapsPersistedConversations(t *testing.T) {
 }
 
 func sessionName(i int) string { return "conv-" + time.Duration(i).String() }
+
+func TestLastCredentialSurvivesARestart(t *testing.T) {
+	useLocalKV(t)
+	ctx := context.Background()
+	now := start.Add(10 * time.Hour)
+	first := trackerAt(now)
+	feedAll(first,
+		claudeTurn("s1", "a", "claude-opus-5-5", now.Add(-20*time.Minute), 100, 0, 50000),
+		// A later side request on another model, served by the same account.
+		claudeTurn("s1", "a", "claude-haiku-5-5", now.Add(-10*time.Minute), 5000, 0, 0),
+		claudeTurn("quiet", "b", "claude-opus-5-5", now.Add(-2*time.Hour), 100, 0, 50000),
+	)
+	if authID, ok := first.LastCredential("s1", now); !ok || authID != "a" {
+		t.Fatalf("live LastCredential = %q, %v", authID, ok)
+	}
+	first.Flush(ctx)
+
+	second := trackerAt(now)
+	second.restore(ctx)
+	if authID, ok := second.LastCredential("s1", now); !ok || authID != "a" {
+		t.Fatalf("restored LastCredential = %q, %v", authID, ok)
+	}
+	// Quiet for longer than a cache can stay warm: rank it afresh.
+	if _, ok := second.LastCredential("quiet", now); ok {
+		t.Fatal("a conversation idle for two hours must not be pinned")
+	}
+	if _, ok := second.LastCredential("unknown", now); ok {
+		t.Fatal("unknown conversation")
+	}
+	if _, ok := second.LastCredential("s1", now.Add(warmWindow)); ok {
+		t.Fatal("the warm window must expire")
+	}
+}

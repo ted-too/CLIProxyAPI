@@ -1,6 +1,7 @@
 package helps
 
 import (
+	"context"
 	"net/http"
 	"strings"
 )
@@ -39,4 +40,29 @@ func ForwardAntigravityNativeHeaders(dst, src http.Header) {
 			dst.Set(name, val)
 		}
 	}
+}
+
+type antigravityNativeUserAgentKey struct{}
+
+// WithAntigravityNativeUserAgent marks a request as coming from the real
+// Antigravity client, whose own User-Agent should reach upstream unchanged.
+// The native pass-through sets it so the header matches the request body the
+// same client built. Anything that is not an Antigravity client label, or
+// that carries control characters, is ignored.
+func WithAntigravityNativeUserAgent(ctx context.Context, userAgent string) context.Context {
+	userAgent = strings.TrimSpace(userAgent)
+	if ctx == nil || !strings.HasPrefix(strings.ToLower(userAgent), "antigravity/") || strings.ContainsAny(userAgent, "\r\n") {
+		return ctx
+	}
+	return context.WithValue(ctx, antigravityNativeUserAgentKey{}, userAgent)
+}
+
+// AntigravityNativeUserAgent returns the client User-Agent set by
+// WithAntigravityNativeUserAgent, or "".
+func AntigravityNativeUserAgent(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	userAgent, _ := ctx.Value(antigravityNativeUserAgentKey{}).(string)
+	return userAgent
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 )
 
 // Reset outlook bases explain why a credential was ranked where it was.
@@ -46,6 +47,15 @@ type ResetOutlookSource interface {
 	ResetOutlook(auth *Auth, model string, now time.Time) ResetOutlook
 }
 
+// SessionHistorySource reports which credential last served a session. It
+// lets a cold pick put a conversation back where its prompt cache is after
+// the in-memory affinity bindings were lost, for example across a restart.
+type SessionHistorySource interface {
+	// LastCredential returns the credential that most recently served the
+	// session, if that was recent enough for its cache to still be warm.
+	LastCredential(sessionID string, now time.Time) (authID string, ok bool)
+}
+
 // SoonestResetSelector sends new sessions to the credential whose unused
 // quota would be lost soonest, so allowance is burned before it resets.
 // A banked reset that is about to expire counts as a deadline too: the
@@ -57,6 +67,10 @@ type SoonestResetSelector struct {
 	// Source provides quota outlooks. Without one the selector behaves like
 	// round-robin.
 	Source ResetOutlookSource
+	// History, when set, is consulted before ranking: a session seen recently
+	// goes back to the credential that served it, unless that credential is
+	// exhausted or no longer a candidate.
+	History SessionHistorySource
 
 	rotate RoundRobinSelector
 }
@@ -72,6 +86,9 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 		return nil, err
 	}
 	available = preferCodexWebsocketAuths(ctx, provider, available)
+	if previous := s.previousCredential(model, opts, available, now); previous != nil {
+		return previous, nil
+	}
 	if s == nil || s.Source == nil || len(available) == 1 {
 		return s.rotateAmong(ctx, provider, model, opts, available)
 	}
@@ -104,6 +121,34 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 		return s.rotateAmong(ctx, provider, model, opts, undated)
 	}
 	return s.rotateAmong(ctx, provider, model, opts, blocked)
+}
+
+// previousCredential returns the candidate that last served this request's
+// session, when history knows one and it can still take work.
+func (s *SoonestResetSelector) previousCredential(model string, opts cliproxyexecutor.Options, available []*Auth, now time.Time) *Auth {
+	if s == nil || s.History == nil || len(available) < 2 {
+		return nil
+	}
+	info, ok := cliproxysession.ExtractSessionInfo(opts.Headers, opts.OriginalRequest, opts.Metadata)
+	if !ok || info.SessionID == "" || info.ClientType == "lcp" {
+		return nil
+	}
+	authID, known := s.History.LastCredential(info.SessionID, now)
+	if !known {
+		return nil
+	}
+	for _, candidate := range available {
+		if candidate.ID != authID {
+			continue
+		}
+		if s.Source != nil {
+			if outlook := s.Source.ResetOutlook(candidate, model, now); outlook.Known && outlook.Blocked && outlook.Basis == ResetBasisExhausted {
+				return nil
+			}
+		}
+		return candidate
+	}
+	return nil
 }
 
 // EarlierResetOutlook orders two dated outlooks: by Deadline, then by
