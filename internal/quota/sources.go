@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
@@ -28,6 +30,16 @@ type Client interface {
 type Source interface {
 	Provider() string
 	Fetch(ctx context.Context, client Client, auth *coreauth.Auth, cfg *config.Config) (windows []Window, resets []BankedReset, plan string, err error)
+}
+
+// LiveObserver is implemented by sources whose provider reports usage on
+// ordinary responses. The proxy already keeps the latest such report on the
+// credential, so these numbers cost no extra upstream call.
+type LiveObserver interface {
+	// Observe returns the windows visible in the credential's latest
+	// response and when that response was seen. Only ID, Kind, Label,
+	// UsedPercent and ResetsAt need to be set.
+	Observe(auth *coreauth.Auth) ([]Window, time.Time)
 }
 
 func fetchJSON(ctx context.Context, client Client, auth *coreauth.Auth, method, targetURL string, body []byte, headers http.Header) ([]byte, error) {
@@ -156,6 +168,37 @@ func parseClaudeUsage(data []byte) ([]Window, []BankedReset, string) {
 		})
 	}
 	return windows, resets, strings.TrimSpace(program.Get("event_props.tier").String())
+}
+
+// Observe implements LiveObserver from the unified rate-limit headers Claude
+// sends on every response.
+func (ClaudeSource) Observe(auth *coreauth.Auth) ([]Window, time.Time) {
+	if auth == nil || len(auth.Quota.Signals) == 0 || auth.Quota.ObservedAt.IsZero() {
+		return nil, time.Time{}
+	}
+	signals := make(map[string]string, len(auth.Quota.Signals))
+	for key, value := range auth.Quota.Signals {
+		signals[strings.ToLower(key)] = strings.TrimSpace(value)
+	}
+	var windows []Window
+	for _, claim := range []struct{ header, id, kind, label string }{
+		{"5h", claudeWindowSession, KindSession, "5-hour limit"},
+		{"7d", claudeWindowWeekly, KindWeekly, "Weekly limit"},
+		{"7d_oi", claudeWindowScoped, KindWeekly, ""},
+	} {
+		prefix := "anthropic-ratelimit-unified-" + claim.header + "-"
+		utilization, errParse := strconv.ParseFloat(signals[prefix+"utilization"], 64)
+		if errParse != nil {
+			continue
+		}
+		w := Window{ID: claim.id, Kind: claim.kind, Label: claim.label, UsedPercent: clampPercent(utilization * 100)}
+		if epoch, errEpoch := strconv.ParseInt(signals[prefix+"reset"], 10, 64); errEpoch == nil && epoch > 0 {
+			resets := time.Unix(epoch, 0).UTC()
+			w.ResetsAt = &resets
+		}
+		windows = append(windows, w)
+	}
+	return windows, auth.Quota.ObservedAt.UTC()
 }
 
 // AntigravitySource reads Antigravity limits and banked resets from the

@@ -26,10 +26,6 @@ const (
 	maxDeadlineAge = 24 * time.Hour
 	// startupWait bounds how long Start waits for the first refresh.
 	startupWait = 8 * time.Second
-	// nearLimitPercent is where a session window stops taking new sessions
-	// while another credential has room, so a conversation does not start on
-	// an account that is about to run out.
-	nearLimitPercent = 95.0
 )
 
 // Credentials is the part of the auth manager the tracker needs.
@@ -48,6 +44,7 @@ type Tracker struct {
 	sources   map[string]Source
 	inflight  map[string]bool
 	attempted map[string]time.Time
+	burn      map[string]*burnState
 	ctx       context.Context
 	creds     Credentials
 	cfg       func() *config.Config
@@ -62,6 +59,7 @@ func NewTracker(sources ...Source) *Tracker {
 		sources:   make(map[string]Source),
 		inflight:  make(map[string]bool),
 		attempted: make(map[string]time.Time),
+		burn:      make(map[string]*burnState),
 		ctx:       context.Background(),
 		now:       time.Now,
 	}
@@ -144,7 +142,7 @@ func (t *Tracker) refreshAll(ctx context.Context, wait, onlyDue bool) {
 			continue
 		}
 		live[auth.ID] = struct{}{}
-		if !t.begin(auth.ID, onlyDue) {
+		if !t.begin(auth, onlyDue) {
 			continue
 		}
 		wg.Add(1)
@@ -159,6 +157,11 @@ func (t *Tracker) refreshAll(ctx context.Context, wait, onlyDue bool) {
 		if _, ok := live[id]; !ok {
 			delete(t.snapshots, id)
 			delete(t.attempted, id)
+			for key := range t.burn {
+				if strings.HasPrefix(key, id+"|") {
+					delete(t.burn, key)
+				}
+			}
 		}
 	}
 	t.mu.Unlock()
@@ -167,21 +170,27 @@ func (t *Tracker) refreshAll(ctx context.Context, wait, onlyDue bool) {
 	}
 }
 
-// begin claims a read for authID. With onlyDue it declines while the last
-// attempt, successful or not, is younger than DefaultInterval, so a failing
-// provider is not retried on every request.
-func (t *Tracker) begin(authID string, onlyDue bool) bool {
+// begin claims a read for auth. With onlyDue it declines while the last
+// attempt, successful or not, is too recent, so a failing provider is not
+// retried on every request. "Too recent" is DefaultInterval, or
+// liveReadInterval while the provider is reporting usage on its ordinary
+// responses and a full read would only re-check banked resets.
+func (t *Tracker) begin(auth *coreauth.Auth, onlyDue bool) bool {
+	now := t.now()
+	gap := DefaultInterval
+	if onlyDue && t.liveRecently(auth, now) {
+		gap = liveReadInterval
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.inflight[authID] {
+	if t.inflight[auth.ID] {
 		return false
 	}
-	now := t.now()
-	if last, ok := t.attempted[authID]; onlyDue && ok && now.Sub(last) < DefaultInterval {
+	if last, ok := t.attempted[auth.ID]; onlyDue && ok && now.Sub(last) < gap {
 		return false
 	}
-	t.inflight[authID] = true
-	t.attempted[authID] = now
+	t.inflight[auth.ID] = true
+	t.attempted[auth.ID] = now
 	return true
 }
 
@@ -192,7 +201,7 @@ func (t *Tracker) refreshIfDue(auth *coreauth.Auth) {
 	creds, ctx := t.creds, t.ctx
 	t.mu.RUnlock()
 	source, ok := t.sources[providerKey(auth)]
-	if creds == nil || !ok || auth.Disabled || auth.Status == coreauth.StatusDisabled || !t.begin(auth.ID, true) {
+	if creds == nil || !ok || auth.Disabled || auth.Status == coreauth.StatusDisabled || !t.begin(auth, true) {
 		return
 	}
 	go func() {
@@ -236,6 +245,7 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 	}
 	snapshot.Error = ""
 	snapshot.CheckedAt = now
+	snapshot.UsageAt = now
 	snapshot.Plan = plan
 	snapshot.Windows = windows
 	snapshot.BankedResets = resets
@@ -258,11 +268,27 @@ func (t *Tracker) Put(snapshot Snapshot) {
 // Snapshots returns every snapshot ordered by provider, then label.
 func (t *Tracker) Snapshots() []Snapshot {
 	t.mu.RLock()
-	out := make([]Snapshot, 0, len(t.snapshots))
-	for _, snapshot := range t.snapshots {
-		out = append(out, snapshot)
+	creds := t.creds
+	ids := make([]string, 0, len(t.snapshots))
+	for id := range t.snapshots {
+		ids = append(ids, id)
 	}
 	t.mu.RUnlock()
+	auths := make(map[string]*coreauth.Auth)
+	if creds != nil {
+		for _, auth := range creds.List() {
+			if auth != nil {
+				auths[auth.ID] = auth
+			}
+		}
+	}
+	now := t.now()
+	out := make([]Snapshot, 0, len(ids))
+	for _, id := range ids {
+		if snapshot, ok := t.view(auths[id], id, now); ok {
+			out = append(out, snapshot)
+		}
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Provider != out[j].Provider {
 			return out[i].Provider < out[j].Provider
@@ -283,9 +309,7 @@ func (t *Tracker) ResetOutlook(auth *coreauth.Auth, model string, now time.Time)
 	// Routing a new session is one of the two things that asks for fresh data.
 	// The read runs in the background; this pick uses what is already known.
 	t.refreshIfDue(auth)
-	t.mu.RLock()
-	snapshot, ok := t.snapshots[auth.ID]
-	t.mu.RUnlock()
+	snapshot, ok := t.view(auth, auth.ID, now)
 	if !ok {
 		return coreauth.ResetOutlook{Basis: coreauth.ResetBasisUnknown}
 	}
@@ -296,12 +320,15 @@ func (t *Tracker) ResetOutlook(auth *coreauth.Auth, model string, now time.Time)
 // the model would be lost, whether to a window reset or to a banked reset
 // expiring unredeemed.
 func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOutlook {
-	age := now.Sub(snapshot.CheckedAt)
-	if snapshot.CheckedAt.IsZero() || age > maxDeadlineAge {
+	if snapshot.CheckedAt.IsZero() || now.Sub(snapshot.CheckedAt) > maxDeadlineAge {
 		return coreauth.ResetOutlook{Basis: coreauth.ResetBasisUnknown}
 	}
 	// Reset times stay valid as the snapshot ages; how full a window is does not.
-	usageFresh := age <= staleAfter
+	usageAt := snapshot.UsageAt
+	if usageAt.Before(snapshot.CheckedAt) {
+		usageAt = snapshot.CheckedAt
+	}
+	usageFresh := now.Sub(usageAt) <= staleAfter
 	relevant := make(map[string]struct{})
 	out := coreauth.ResetOutlook{Known: true, Basis: coreauth.ResetBasisNoDeadline}
 	// consider keeps the two earliest distinct deadlines.
@@ -330,7 +357,13 @@ func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOu
 			return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisExhausted, BasisID: w.ID}
 		}
 		if w.Kind == KindSession {
-			if usageFresh && w.UsedPercent >= nearLimitPercent {
+			// The reserve follows the window's measured pace, so an account
+			// that fills fast (a small plan) stops taking new sessions earlier.
+			reserve := w.ReservePercent
+			if reserve < minReservePercent {
+				reserve = minReservePercent
+			}
+			if usageFresh && w.UsedPercent >= 100-reserve {
 				return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisNearLimit, BasisID: w.ID}
 			}
 			// A session window refills on its own within hours; nothing is lost.

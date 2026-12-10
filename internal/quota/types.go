@@ -33,6 +33,13 @@ type Window struct {
 	UsedPercent float64 `json:"used_percent"`
 	// ResetsAt is nil while the window has not started.
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	// BurnPercentPerMinute is how fast this session window has recently been
+	// filling. It is measured, not looked up from a plan name, so a smaller
+	// plan shows a higher rate for the same work on any provider.
+	BurnPercentPerMinute float64 `json:"burn_percent_per_minute,omitempty"`
+	// ReservePercent is the share of a session window kept free: new sessions
+	// avoid the account once less than this is left.
+	ReservePercent float64 `json:"reserve_percent,omitempty"`
 }
 
 // AppliesTo reports whether the window limits the given model. An empty model
@@ -73,12 +80,17 @@ type BankedReset struct {
 
 // Snapshot is the last known quota state of one credential.
 type Snapshot struct {
-	AuthID       string        `json:"auth_id"`
-	AuthIndex    string        `json:"auth_index"`
-	Provider     string        `json:"provider"`
-	Label        string        `json:"label"`
-	Plan         string        `json:"plan,omitempty"`
-	CheckedAt    time.Time     `json:"checked_at"`
+	AuthID    string `json:"auth_id"`
+	AuthIndex string `json:"auth_index"`
+	Provider  string `json:"provider"`
+	Label     string `json:"label"`
+	Plan      string `json:"plan,omitempty"`
+	// CheckedAt is the last full read (limits and banked resets).
+	CheckedAt time.Time `json:"checked_at"`
+	// UsageAt is when the usage percentages were last known: the last full
+	// read, or a later ordinary response for providers that report usage on
+	// every reply.
+	UsageAt      time.Time     `json:"usage_at"`
 	Error        string        `json:"error,omitempty"`
 	Windows      []Window      `json:"windows"`
 	BankedResets []BankedReset `json:"banked_resets"`

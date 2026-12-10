@@ -508,3 +508,214 @@ func TestReadsAreDemandDrivenAndThrottled(t *testing.T) {
 		t.Fatalf("reads while failing = %d", source.count())
 	}
 }
+
+func claudeAuthWithSignals(id string, observedAt time.Time, signals map[string]string) *coreauth.Auth {
+	auth := &coreauth.Auth{ID: id, Provider: "claude", Label: id}
+	auth.Quota.ObservedAt = observedAt
+	auth.Quota.Signals = signals
+	return auth
+}
+
+func TestClaudeObserveReadsResponseHeaders(t *testing.T) {
+	observed := testNow.Add(2 * time.Minute)
+	auth := claudeAuthWithSignals("c", observed, map[string]string{
+		"Anthropic-Ratelimit-Unified-5h-Utilization":    "0.37",
+		"Anthropic-Ratelimit-Unified-5h-Reset":          "1797356400",
+		"Anthropic-Ratelimit-Unified-7d-Utilization":    "0.45",
+		"Anthropic-Ratelimit-Unified-7d-Reset":          "1797231600",
+		"Anthropic-Ratelimit-Unified-7d_oi-Utilization": "0.7",
+		"Anthropic-Ratelimit-Unified-7d_oi-Reset":       "1797231600",
+		"Anthropic-Ratelimit-Unified-Status":            "allowed",
+	})
+	windows, at := ClaudeSource{}.Observe(auth)
+	if !at.Equal(observed) || len(windows) != 3 {
+		t.Fatalf("observe = %+v at %v", windows, at)
+	}
+	if w := windows[0]; w.ID != "five_hour" || w.Kind != KindSession || w.UsedPercent != 37 || w.ResetsAt == nil || w.ResetsAt.Unix() != 1797356400 {
+		t.Fatalf("session %+v", w)
+	}
+	if w := windows[2]; w.ID != "seven_day_overage_included" || w.UsedPercent != 70 {
+		t.Fatalf("scoped %+v", w)
+	}
+	// An account whose plan has no 5-hour limit reports no 5h headers.
+	noSession, _ := ClaudeSource{}.Observe(claudeAuthWithSignals("c", observed, map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": "0.45", "Anthropic-Ratelimit-Unified-7d-Reset": "1797231600",
+	}))
+	if len(noSession) != 1 || noSession[0].Kind != KindWeekly {
+		t.Fatalf("no-session account %+v", noSession)
+	}
+	if w, at := (ClaudeSource{}).Observe(&coreauth.Auth{ID: "empty"}); w != nil || !at.IsZero() {
+		t.Fatalf("no signals: %+v %v", w, at)
+	}
+}
+
+func TestViewOverlaysLiveUsageWithoutAnotherRead(t *testing.T) {
+	tracker := NewTracker(ClaudeSource{})
+	tracker.now = func() time.Time { return testNow.Add(3 * time.Minute) }
+	scoped := Window{ID: "seven_day_overage_included", Kind: KindWeekly, Models: []string{"fable"}, UsedPercent: 60, ResetsAt: at("2026-12-14T07:00:00Z")}
+	stored := snapshot("c", []Window{weekly(40, "2026-12-14T07:00:00Z"), scoped})
+	stored.UsageAt = testNow
+	tracker.Put(stored)
+
+	auth := claudeAuthWithSignals("c", testNow.Add(2*time.Minute), map[string]string{
+		"Anthropic-Ratelimit-Unified-5h-Utilization":    "0.97",
+		"Anthropic-Ratelimit-Unified-5h-Reset":          "1797356400",
+		"Anthropic-Ratelimit-Unified-7d-Utilization":    "0.46",
+		"Anthropic-Ratelimit-Unified-7d_oi-Utilization": "0.71",
+	})
+	got, ok := tracker.view(auth, "c", tracker.now())
+	if !ok || !got.UsageAt.Equal(testNow.Add(2*time.Minute)) || !got.CheckedAt.Equal(testNow) {
+		t.Fatalf("view %+v", got)
+	}
+	if w, _ := got.window("seven_day"); w.UsedPercent != 46 || !w.ResetsAt.Equal(*at("2026-12-14T07:00:00Z")) {
+		t.Fatalf("weekly %+v", w)
+	}
+	if w, _ := got.window("seven_day_overage_included"); w.UsedPercent != 71 || len(w.Models) != 1 {
+		t.Fatalf("scoped must keep its model scope: %+v", w)
+	}
+	// The 5-hour window started after the last full read; the headers add it.
+	if w, okWindow := got.window("five_hour"); !okWindow || w.UsedPercent != 97 || w.ReservePercent != minReservePercent {
+		t.Fatalf("session %+v", w)
+	}
+	if out := tracker.ResetOutlook(auth, "claude-opus-5-5", tracker.now()); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
+		t.Fatalf("outlook %+v", out)
+	}
+	// An older live report never overrides a newer read.
+	stale := claudeAuthWithSignals("c", testNow.Add(-time.Hour), map[string]string{"Anthropic-Ratelimit-Unified-7d-Utilization": "0.01"})
+	if again, _ := tracker.view(stale, "c", tracker.now()); again.windowUsed("seven_day") != 46 {
+		t.Fatalf("stale overlay applied: %+v", again.Windows)
+	}
+	// A scoped window the read did not list cannot be scoped from headers alone.
+	bare := NewTracker(ClaudeSource{})
+	plain := snapshot("c", []Window{weekly(40, "2026-12-14T07:00:00Z")})
+	bare.Put(plain)
+	if v, _ := bare.view(auth, "c", testNow.Add(3*time.Minute)); len(v.Windows) != 2 {
+		t.Fatalf("windows %+v", v.Windows)
+	}
+}
+
+func (s Snapshot) windowUsed(id string) float64 {
+	w, _ := s.window(id)
+	return w.UsedPercent
+}
+
+// feed stores successive usage readings for one account and returns its view.
+func feed(tracker *Tracker, id string, start time.Time, minutes int, used float64, extra ...Window) Snapshot {
+	windows := append([]Window{{ID: "five_hour", Kind: KindSession, Label: "5-hour limit", UsedPercent: used, ResetsAt: at("2026-12-10T19:00:00Z")}}, extra...)
+	s := snapshot(id, windows)
+	s.CheckedAt = start.Add(time.Duration(minutes) * time.Minute)
+	s.UsageAt = s.CheckedAt
+	tracker.Put(s)
+	view, _ := tracker.view(nil, id, s.CheckedAt)
+	return view
+}
+
+func TestReserveFollowsMeasuredPaceNotPlanName(t *testing.T) {
+	tracker := NewTracker()
+	week := weekly(40, "2026-12-14T07:00:00Z")
+	// The same ten minutes of work: the small plan's window fills four times as fast.
+	feed(tracker, "small", testNow, 0, 50, week)
+	small := feed(tracker, "small", testNow, 10, 70, week)
+	feed(tracker, "large", testNow, 0, 50, week)
+	large := feed(tracker, "large", testNow, 10, 55, week)
+
+	smallWindow, _ := small.window("five_hour")
+	largeWindow, _ := large.window("five_hour")
+	if smallWindow.BurnPercentPerMinute != 2 || smallWindow.ReservePercent != 40 {
+		t.Fatalf("small plan %+v", smallWindow)
+	}
+	if largeWindow.BurnPercentPerMinute != 0.5 || largeWindow.ReservePercent != 10 {
+		t.Fatalf("large plan %+v", largeWindow)
+	}
+	now := testNow.Add(10 * time.Minute)
+	// 70% used: the fast-filling account stops taking new sessions, the slow one does not.
+	if out := outlookFor(small, "m", now); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
+		t.Fatalf("small outlook %+v", out)
+	}
+	// The slow one reaches the same 70% at its own pace and still takes them.
+	large70 := feed(tracker, "large", testNow, 40, 70, week)
+	if out := outlookFor(large70, "m", testNow.Add(40*time.Minute)); out.Blocked {
+		t.Fatalf("large outlook %+v", out)
+	}
+
+	// An account with no session window at all has no such rule.
+	tracker.Put(snapshot("unlimited", []Window{weekly(99, "2026-12-14T07:00:00Z")}))
+	unlimited, _ := tracker.view(nil, "unlimited", testNow)
+	if out := outlookFor(unlimited, "m", testNow); out.Blocked {
+		t.Fatalf("no session window %+v", out)
+	}
+}
+
+func TestBurnPaceBoundsAndFades(t *testing.T) {
+	if got := reserveFor(0); got != minReservePercent {
+		t.Fatalf("idle reserve %v", got)
+	}
+	if got := reserveFor(10); got != maxReservePercent {
+		t.Fatalf("capped reserve %v", got)
+	}
+	state := &burnState{}
+	resets := at("2026-12-10T19:00:00Z")
+	state.observe(testNow, 10, resets)
+	state.observe(testNow.Add(30*time.Second), 30, resets) // too close together to measure
+	if state.paceAt(testNow.Add(time.Minute)) != 0 {
+		t.Fatalf("pace from a sub-minute sample: %v", state.rate)
+	}
+	state.observe(testNow.Add(10*time.Minute), 30, resets)
+	if pace := state.paceAt(testNow.Add(10 * time.Minute)); pace != 2 {
+		t.Fatalf("pace %v", pace)
+	}
+	if pace := state.paceAt(testNow.Add(10*time.Minute + burnHalfLife)); pace < 0.99 || pace > 1.01 {
+		t.Fatalf("pace after one half-life %v", pace)
+	}
+	// A quieter stretch does not erase the learned pace at once.
+	state.observe(testNow.Add(20*time.Minute), 31, resets)
+	if pace := state.paceAt(testNow.Add(20 * time.Minute)); pace < 1.9 {
+		t.Fatalf("pace after a quiet stretch %v", pace)
+	}
+	// The window rolling over restarts the measurement but keeps the pace.
+	next := at("2026-12-11T00:00:00Z")
+	state.observe(testNow.Add(6*time.Hour), 2, next)
+	if state.used != 2 || state.paceAt(testNow.Add(6*time.Hour)) <= 0 {
+		t.Fatalf("after rollover %+v", state)
+	}
+}
+
+func TestLiveUsageStretchesFullReads(t *testing.T) {
+	source := &countingSource{done: make(chan struct{}, 16)}
+	live := &liveCountingSource{countingSource: source}
+	clock := testNow
+	var clockMu sync.Mutex
+	now := func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	advance := func(d time.Duration) { clockMu.Lock(); clock = clock.Add(d); clockMu.Unlock() }
+	auth := &coreauth.Auth{ID: "claude-1", Provider: "claude"}
+	creds := &fakeCreds{auths: []*coreauth.Auth{auth}}
+	tracker := NewTracker(live)
+	tracker.now = now
+	tracker.Bind(creds, nil)
+	tracker.RefreshAll(context.Background(), true)
+	<-source.done
+
+	// Usage keeps arriving on ordinary responses: no full read for 30 minutes.
+	for i := 0; i < 5; i++ {
+		advance(DefaultInterval + time.Minute)
+		auth.Quota.ObservedAt = now()
+		auth.Quota.Signals = map[string]string{"x": "y"}
+		tracker.ResetOutlook(auth, "m", now())
+	}
+	if source.count() != 1 {
+		t.Fatalf("full reads while live = %d", source.count())
+	}
+	advance(DefaultInterval)
+	auth.Quota.ObservedAt = now()
+	tracker.ResetOutlook(auth, "m", now())
+	source.await(t)
+	if source.count() != 2 {
+		t.Fatalf("full reads after the live interval = %d", source.count())
+	}
+}
+
+type liveCountingSource struct{ *countingSource }
+
+func (l *liveCountingSource) Observe(auth *coreauth.Auth) ([]Window, time.Time) {
+	return nil, auth.Quota.ObservedAt
+}

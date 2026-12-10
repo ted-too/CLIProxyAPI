@@ -1,0 +1,153 @@
+package quota
+
+import (
+	"math"
+	"time"
+
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+)
+
+const (
+	// liveReadInterval replaces DefaultInterval while a provider is reporting
+	// usage on ordinary responses: only banked resets still need a full read.
+	liveReadInterval = 30 * time.Minute
+	// reserveMinutes is how much work, at the account's recent pace, a session
+	// window must still have room for before it takes a new session.
+	reserveMinutes = 20.0
+	// minReservePercent and maxReservePercent bound the reserve.
+	minReservePercent = 5.0
+	maxReservePercent = 50.0
+	// burnHalfLife is how quickly a measured pace fades once the account idles.
+	burnHalfLife = 6 * time.Hour
+	// minSampleGap is the shortest span a pace is measured over.
+	minSampleGap = time.Minute
+)
+
+// burnState measures how fast one session window fills. The pace stands in
+// for plan size: the same work fills a small plan's window faster, so its
+// reserve grows without the proxy knowing what the plan is called.
+type burnState struct {
+	at       time.Time
+	used     float64
+	resetsAt time.Time
+	rate     float64
+	rateAt   time.Time
+}
+
+func (b *burnState) observe(at time.Time, used float64, resetsAt *time.Time) {
+	period := time.Time{}
+	if resetsAt != nil {
+		period = resetsAt.Truncate(time.Minute)
+	}
+	if b.at.IsZero() || !period.Equal(b.resetsAt) || used < b.used {
+		// First sample, or the window rolled over: restart the measurement
+		// but keep the learned pace.
+		b.at, b.used, b.resetsAt = at, used, period
+		return
+	}
+	gap := at.Sub(b.at)
+	if gap < minSampleGap {
+		return
+	}
+	pace := (used - b.used) / gap.Minutes()
+	if current := b.paceAt(at); pace < current {
+		pace = current
+	}
+	b.rate, b.rateAt = pace, at
+	b.at, b.used = at, used
+}
+
+func (b *burnState) paceAt(now time.Time) float64 {
+	if b == nil || b.rate <= 0 || b.rateAt.IsZero() {
+		return 0
+	}
+	elapsed := now.Sub(b.rateAt)
+	if elapsed <= 0 {
+		return b.rate
+	}
+	return b.rate * math.Pow(0.5, float64(elapsed)/float64(burnHalfLife))
+}
+
+func reserveFor(pace float64) float64 {
+	return math.Min(maxReservePercent, math.Max(minReservePercent, pace*reserveMinutes))
+}
+
+// view returns the credential's snapshot as routing and reports should see
+// it: usage overlaid with the provider's latest live report when there is
+// one, and each session window annotated with its measured pace and reserve.
+func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snapshot, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	snapshot, ok := t.snapshots[authID]
+	if !ok {
+		return Snapshot{}, false
+	}
+	if auth != nil {
+		if observer, okObserver := t.sources[providerKey(auth)].(LiveObserver); okObserver {
+			if live, at := observer.Observe(auth); len(live) > 0 && at.After(snapshot.UsageAt) && at.After(snapshot.CheckedAt) {
+				snapshot = overlay(snapshot, live, at)
+				t.snapshots[authID] = snapshot
+			}
+		}
+	}
+	windows := make([]Window, len(snapshot.Windows))
+	copy(windows, snapshot.Windows)
+	for i := range windows {
+		w := &windows[i]
+		if w.Kind != KindSession {
+			continue
+		}
+		key := authID + "|" + w.ID
+		state := t.burn[key]
+		if state == nil {
+			state = &burnState{}
+			t.burn[key] = state
+		}
+		if !snapshot.UsageAt.IsZero() {
+			state.observe(snapshot.UsageAt, w.UsedPercent, w.ResetsAt)
+		}
+		w.BurnPercentPerMinute = math.Round(state.paceAt(now)*1000) / 1000
+		w.ReservePercent = math.Round(reserveFor(state.paceAt(now))*10) / 10
+	}
+	snapshot.Windows = windows
+	return snapshot, true
+}
+
+// overlay applies a live usage report to a snapshot. Known windows take the
+// newer numbers. A window the full read did not list is added when it covers
+// every model; a scoped one is skipped because the live report does not say
+// which models it covers.
+func overlay(snapshot Snapshot, live []Window, at time.Time) Snapshot {
+	windows := make([]Window, len(snapshot.Windows))
+	copy(windows, snapshot.Windows)
+	for _, observed := range live {
+		found := false
+		for i := range windows {
+			if windows[i].ID == observed.ID {
+				windows[i].UsedPercent = observed.UsedPercent
+				if observed.ResetsAt != nil {
+					windows[i].ResetsAt = observed.ResetsAt
+				}
+				found = true
+				break
+			}
+		}
+		if !found && observed.Label != "" {
+			windows = append(windows, observed)
+		}
+	}
+	snapshot.Windows = windows
+	snapshot.UsageAt = at
+	return snapshot
+}
+
+// liveRecently reports whether the provider has reported this credential's
+// usage on an ordinary response within DefaultInterval.
+func (t *Tracker) liveRecently(auth *coreauth.Auth, now time.Time) bool {
+	observer, ok := t.sources[providerKey(auth)].(LiveObserver)
+	if !ok {
+		return false
+	}
+	_, at := observer.Observe(auth)
+	return !at.IsZero() && now.Sub(at) <= DefaultInterval
+}
