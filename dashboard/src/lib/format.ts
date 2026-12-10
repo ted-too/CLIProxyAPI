@@ -15,7 +15,10 @@ export function duration(ms: number): string {
   if (abs < MINUTE) return "under a minute";
   if (abs < HOUR) return `${Math.round(abs / MINUTE)} min`;
   if (abs < 2 * DAY) return `${Math.floor(abs / HOUR)}h ${Math.floor((abs % HOUR) / MINUTE)}m`;
-  if (abs < 7 * DAY) return `${Math.floor(abs / DAY)}d ${Math.floor((abs % DAY) / HOUR)}h`;
+  if (abs < 7 * DAY) {
+    const hours = Math.floor((abs % DAY) / HOUR);
+    return hours === 0 ? `${Math.floor(abs / DAY)} days` : `${Math.floor(abs / DAY)}d ${hours}h`;
+  }
   return `${Math.round(abs / DAY)} days`;
 }
 

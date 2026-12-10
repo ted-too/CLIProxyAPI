@@ -2,9 +2,14 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": ["src/main.tsx", "src/routes/**/*.{ts,tsx}"],
   "project": ["src/**/*.{ts,tsx}", "*.ts"],
-  // Copied in from the Obsidian UI registry and kept as upstream wrote it.
-  "ignore": ["src/components/block/dashboard-shell.tsx", "src/routeTree.gen.ts"],
-  // Fonts and Tailwind are only referenced from CSS.
+  // Installed from the Obsidian UI registry with the shadcn CLI and kept as
+  // upstream wrote them; this app uses the block's styles and a few of its parts.
+  "ignore": [
+    "src/components/analytics-dashboard/**",
+    "src/components/block/**",
+    "src/routeTree.gen.ts",
+  ],
+  // Fonts and Tailwind are only referenced from CSS; shadcn is run with bunx.
   "ignoreDependencies": [
     "tailwindcss",
     "@fontsource-variable/geist",

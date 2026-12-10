@@ -117,8 +117,12 @@ and on shutdown.
 ## Dashboard
 
 `dashboard/` is the control panel: a single-page app (Vite+, TanStack Router
-and Query, Tailwind 4, the Obsidian UI dashboard shell) that builds to one
-file. The proxy serves it as `static/management.html` at `/management.html`;
+and Query, Tailwind 4) drawn in the styles of the Obsidian UI
+analytics-dashboard block, with brand icons from theSVG. It builds to one
+file. The block is installed with the shadcn CLI
+(`bunx shadcn@latest add https://www.obsidianui.dev/r/analytics-dashboard.json`)
+and kept as upstream wrote it; this app uses its stylesheet and a few of its
+parts and draws its own pages. The proxy serves it as `static/management.html` at `/management.html`;
 set `management.disable-auto-update-panel: true` so upstream's panel does not
 replace it.
 

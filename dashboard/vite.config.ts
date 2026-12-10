@@ -11,9 +11,10 @@ const IGNORED = [
   "temp/**",
   "*.tsbuildinfo",
   "**/routeTree.gen.ts",
-  // Copied in from the Obsidian UI registry; refreshed by copying it again.
-  "src/components/block/dashboard-shell.tsx",
-  "src/components/block/dashboard-shell.css",
+  // Installed from the Obsidian UI registry with the shadcn CLI; refreshed by
+  // running it again.
+  "src/components/analytics-dashboard/**",
+  "src/components/block/**",
 ];
 
 export default defineConfig(({ mode }) => {

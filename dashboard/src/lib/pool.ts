@@ -72,6 +72,10 @@ export type PoolAccount = {
   session: QuotaWindow[];
   /** Banked resets that refill one of this family's limits and are not spent. */
   banked: BankedReset[];
+  /** Every unspent banked reset the account holds, whatever it refills. */
+  allBanked: BankedReset[];
+  /** What the owner can do when the account could not be read. */
+  action: QuotaAccount["action"];
   rank: RankedAccount | undefined;
   error: string | undefined;
   usageAt: number | null;
@@ -117,6 +121,8 @@ export function poolAccounts(
       banked: account.banked_resets.filter(
         (reset) => reset.count > 0 && (reset.clears ?? []).some((id) => ids.has(id)),
       ),
+      allBanked: account.banked_resets.filter((reset) => reset.count > 0),
+      action: account.action,
       rank: order.find((entry) => entry.auth_index === account.auth_index),
       error: account.error,
       usageAt: parseTime(account.usage_at),

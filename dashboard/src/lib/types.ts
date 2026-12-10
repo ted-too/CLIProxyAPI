@@ -31,6 +31,8 @@ export type QuotaAccount = {
   checked_at: string;
   usage_at: string;
   error?: string;
+  /** What the owner can do about `error`, when the provider said. */
+  action?: { kind: "verify_account" | string; message: string; url?: string };
   windows: QuotaWindow[];
   banked_resets: BankedReset[];
 };

@@ -1,25 +1,26 @@
 @import "tailwindcss";
 @import "./fonts.css";
-@import "./components/block/dashboard-shell.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* One palette for the whole page. The shell's own variables are pointed at it
-   below, so the sidebar, menus and the pages drawn inside them agree. */
-:root {
-  color-scheme: light;
-  --hub-bg: #f7f7f6;
-  --hub-panel: #ffffff;
-  --hub-control: #ffffff;
-  --hub-muted: #eeeeec;
-  --hub-muted-hover: #e5e5e2;
-  --hub-border: #e6e6e3;
-  --hub-border-strong: #d3d3cf;
-  --hub-fg: #171717;
-  --hub-text-muted: #5c5c5c;
-  --hub-text-subtle: #737373;
-  --hub-grid: #ededea;
-  --hub-accent-hover: #333333;
+/* The page is drawn in the Obsidian UI analytics-dashboard block's styles.
+   Its palette is the source of truth; the names below let this app's own
+   pieces (charts, meters) use the same colors through Tailwind. */
+.obsidian-analytics-dashboard {
+  --obsidian-analytics-dashboard-font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --obsidian-analytics-dashboard-font-mono:
+    "Geist Mono Variable", ui-monospace, SFMono-Regular, monospace;
+
+  --hub-bg: var(--ad-main);
+  --hub-panel: var(--ad-surface);
+  --hub-fg: var(--text);
+  --hub-text-muted: var(--text-2);
+  --hub-text-subtle: var(--text-3);
+  --hub-fill: var(--fill-1);
+  --hub-fill-strong: var(--fill-2);
+  --hub-border: rgb(var(--ad-ink) / 0.09);
+  --hub-border-strong: rgb(var(--ad-ink) / 0.16);
+  --hub-grid: rgb(var(--ad-ink) / 0.06);
 
   /* Chart series, in the fixed order the palette was validated in. */
   --series-1: #257de0;
@@ -33,25 +34,10 @@
 
   --status-good: #0aac23;
   --status-warning: #b47b00;
-  --status-serious: #c2581f;
   --status-critical: #dc3c3d;
 }
 
-.dark {
-  color-scheme: dark;
-  --hub-bg: #0b0b0b;
-  --hub-panel: #121212;
-  --hub-control: #1b1b1b;
-  --hub-muted: #222222;
-  --hub-muted-hover: #2b2b2b;
-  --hub-border: #1f1f1f;
-  --hub-border-strong: #313131;
-  --hub-fg: #f5f5f4;
-  --hub-text-muted: #a1a1a1;
-  --hub-text-subtle: #7a7a7a;
-  --hub-grid: #1c1c1c;
-  --hub-accent-hover: #ffffff;
-
+.dark .obsidian-analytics-dashboard {
   --series-1: #338ced;
   --series-2: #e76624;
   --series-3: #00a888;
@@ -63,28 +49,7 @@
 
   --status-good: #0aac23;
   --status-warning: #fbb315;
-  --status-serious: #f18a59;
   --status-critical: #eb6263;
-}
-
-/* Two type selectors keep this ahead of the shell's own dark rule. */
-html:root .obsidian-dashboard-shell,
-html:root .obsidian-dashboard-shell-layer {
-  --obsidian-dashboard-shell-background: var(--hub-bg);
-  --obsidian-dashboard-shell-control: var(--hub-control);
-  --obsidian-dashboard-shell-muted: var(--hub-muted);
-  --obsidian-dashboard-shell-muted-hover: var(--hub-muted-hover);
-  --obsidian-dashboard-shell-border: var(--hub-border);
-  --obsidian-dashboard-shell-border-strong: var(--hub-border-strong);
-  --obsidian-dashboard-shell-foreground: var(--hub-fg);
-  --obsidian-dashboard-shell-text-muted: var(--hub-text-muted);
-  --obsidian-dashboard-shell-text-subtle: var(--hub-text-subtle);
-  --obsidian-dashboard-shell-icon: var(--hub-fg);
-  /* The main action is the page's ink, not a brand color: color is kept for data. */
-  --obsidian-dashboard-shell-accent: var(--hub-fg);
-  --obsidian-dashboard-shell-accent-hover: var(--hub-accent-hover);
-  --obsidian-dashboard-shell-accent-foreground: var(--hub-bg);
-  --obsidian-dashboard-shell-accent-shadow: 0 0 0 1px var(--hub-fg), 0 1px 2px rgb(0 0 0 / 0.2);
 }
 
 @theme inline {
@@ -92,9 +57,8 @@ html:root .obsidian-dashboard-shell-layer {
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, monospace;
   --color-surface: var(--hub-bg);
   --color-panel: var(--hub-panel);
-  --color-control: var(--hub-control);
-  --color-muted: var(--hub-muted);
-  --color-muted-hover: var(--hub-muted-hover);
+  --color-fill: var(--hub-fill);
+  --color-fill-strong: var(--hub-fill-strong);
   --color-line: var(--hub-border);
   --color-line-strong: var(--hub-border-strong);
   --color-ink: var(--hub-fg);
@@ -102,7 +66,6 @@ html:root .obsidian-dashboard-shell-layer {
   --color-ink-subtle: var(--hub-text-subtle);
   --color-good: var(--status-good);
   --color-warning: var(--status-warning);
-  --color-serious: var(--status-serious);
   --color-critical: var(--status-critical);
 }
 
@@ -114,10 +77,7 @@ body,
 
 body {
   margin: 0;
-  background: var(--hub-bg);
-  color: var(--hub-fg);
-  font-family: var(--font-sans);
-  font-feature-settings: "ss01", "cv11";
+  background: #0b0b0c;
   -webkit-font-smoothing: antialiased;
 }
 

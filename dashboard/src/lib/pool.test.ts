@@ -183,6 +183,8 @@ function account(
     weekly: [],
     session: [],
     banked: [],
+    allBanked: [],
+    action: undefined,
     rank: undefined,
     error: undefined,
     usageAt: NOW,

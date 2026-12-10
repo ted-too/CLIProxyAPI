@@ -1,17 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, type CSSProperties } from "react";
 
-import { ActionLabel, AppShell } from "@/components/app-shell";
-import { DashboardButton, DashboardFilterMenu } from "@/components/block/dashboard-shell";
-import { Advice } from "@/components/quota/advice";
-import { ProviderCard, type QuotaView } from "@/components/quota/provider-card";
-import { Empty, Segmented } from "@/components/ui";
-import { formatDate, providerName } from "@/lib/format";
+import { Segmented } from "@/components/analytics-dashboard/ui";
+import { ProviderSection, type QuotaView } from "@/components/quota/provider-section";
+import { Shell } from "@/components/shell";
+import { BrandAvatar, Empty, Pill } from "@/components/ui";
+import { formatDate, maskLabel, parseTime, providerName, when } from "@/lib/format";
 import { historyByAccount, providersOf } from "@/lib/pool";
 import { historyQuery, useQuota, useRefreshQuota } from "@/lib/queries";
 import { useSession } from "@/lib/session";
+import type { Recommendation } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 
 const DAY = 86_400_000;
@@ -22,10 +22,10 @@ const MAX_HISTORY_DAYS = 35;
 
 const BURN_HOURS = ["1", "3", "6"] as const;
 const FUTURES = [
-  { value: "1", label: "Same as now" },
-  { value: "0.5", label: "Half as much" },
-  { value: "2", label: "Twice as much" },
-  { value: "0", label: "No use" },
+  { id: "0", label: "None" },
+  { id: "0.5", label: "Half" },
+  { id: "1", label: "Same" },
+  { id: "2", label: "Double" },
 ];
 
 type Search = {
@@ -45,7 +45,7 @@ export const Route = createFileRoute("/")({
     ...(BURN_HOURS.includes(search["burn"] as (typeof BURN_HOURS)[number]) && search["burn"] !== "3"
       ? { burn: search["burn"] as (typeof BURN_HOURS)[number] }
       : {}),
-    ...(FUTURES.some((option) => option.value === search["future"]) && search["future"] !== "1"
+    ...(FUTURES.some((option) => option.id === search["future"]) && search["future"] !== "1"
       ? { future: search["future"] as string }
       : {}),
     ...(search["accounts"] === true ? { accounts: true } : {}),
@@ -63,6 +63,13 @@ function startOfDay(ms: number): number {
   date.setHours(0, 0, 0, 0);
   return date.getTime();
 }
+
+const ADVICE_TITLES: Record<Recommendation["action"], string> = {
+  redeem_now: "Redeem a banked reset now",
+  redeem_before_expiry: "Redeem a banked reset before it expires",
+  let_expire: "A banked reset can be left to expire",
+  hold: "Keep this banked reset",
+};
 
 function QuotaPage() {
   const search = Route.useSearch();
@@ -90,174 +97,207 @@ function QuotaPage() {
 
   const report = quota.data;
   const providers = useMemo(() => (report ? providersOf(report) : []), [report]);
-  const shown = providers.filter((group) => !search.provider || group.provider === search.provider);
-  const accountCount = report?.accounts.length ?? 0;
-  const unread = report?.accounts.filter((account) => account.error).length ?? 0;
+  const filter =
+    search.provider && providers.some((group) => group.provider === search.provider)
+      ? search.provider
+      : "all";
+  const shown = providers.filter((group) => filter === "all" || group.provider === filter);
+  const advice = (report?.recommendations ?? []).filter((item) => item.action !== "hold");
 
   return (
-    <AppShell
+    <Shell
       title="Quota"
-      {...(report
-        ? {
-            status:
-              unread > 0
-                ? `${accountCount} accounts · ${unread} unread`
-                : `${accountCount} accounts`,
-            statusTone: unread > 0 ? ("warning" as const) : ("success" as const),
-          }
-        : {})}
-      tabs={[
-        { value: "all", label: `All · ${accountCount}` },
-        ...providers.map((group) => ({
-          value: group.provider,
-          label: `${providerName(group.provider)} · ${group.accounts.length}`,
-        })),
-      ]}
-      tab={
-        search.provider && providers.some((group) => group.provider === search.provider)
-          ? search.provider
-          : "all"
-      }
-      onTabChange={(value) =>
-        void navigate({
-          search: ({ provider: _provider, ...rest }) =>
-            value === "all" ? rest : { ...rest, provider: value },
-          replace: true,
-        })
-      }
       actions={
-        <DashboardButton
-          variant="primary"
-          size="md"
+        <button
+          type="button"
+          className="btn btn-primary press"
           disabled={refresh.isPending}
           onClick={() => refresh.mutate()}
         >
-          <RefreshCw aria-hidden className={refresh.isPending ? "animate-spin" : undefined} />
-          <ActionLabel>{refresh.isPending ? "Reading…" : "Refresh all"}</ActionLabel>
-        </DashboardButton>
+          <span className="inline-flex items-center gap-1.5">
+            <RefreshCw
+              aria-hidden
+              size={14}
+              className={refresh.isPending ? "animate-spin" : undefined}
+            />
+            {refresh.isPending ? "Reading…" : "Refresh"}
+          </span>
+        </button>
       }
-      filters={
-        <>
+    >
+      <div className="page-content">
+        <header className="page-head enter" style={{ "--i": 1 } as CSSProperties}>
+          <div className="page-head-text">
+            <h1 className="page-title">Quota</h1>
+            <p className="page-sub">
+              {formatDate(from)} – {formatDate(to - DAY)}
+              {report && ` · routing: ${report.strategy}`}
+            </p>
+          </div>
+          {providers.length > 1 && (
+            <Segmented
+              label="Provider"
+              value={filter}
+              onChange={(value) =>
+                void navigate({
+                  search: ({ provider: _provider, ...rest }) =>
+                    value === "all" ? rest : { ...rest, provider: value },
+                  replace: true,
+                })
+              }
+              options={[
+                { id: "all", label: "All" },
+                ...providers.map((group) => ({
+                  id: group.provider,
+                  label: providerName(group.provider),
+                })),
+              ]}
+            />
+          )}
+        </header>
+
+        <div className="toolbar enter flex-wrap" style={{ "--i": 1.5 } as CSSProperties}>
           <Segmented
             label="What the chart shows"
             value={view}
-            onChange={(value) => set(value === "drain" ? { view: "drain" } : { view: "remaining" })}
+            onChange={(value) => set({ view: value })}
             options={[
-              { value: "remaining", label: "Remaining" },
-              { value: "drain", label: "Drain rate" },
+              { id: "remaining", label: "Remaining" },
+              { id: "drain", label: "Drain rate" },
             ]}
           />
-          <span className="pl-2 text-[13px] text-(--obsidian-dashboard-shell-text-muted)">
-            Burn rate
-          </span>
+          <span className="pl-2 text-[13px] text-ink-subtle">Burn over</span>
           <Segmented
             label="Hours the burn rate is measured over"
             value={burn}
             onChange={(value) => set({ burn: value })}
-            options={BURN_HOURS.map((hours) => ({ value: hours, label: `${hours}h` }))}
+            options={BURN_HOURS.map((hours) => ({ id: hours, label: `${hours}h` }))}
           />
-          <DashboardFilterMenu
-            label="Future usage"
+          <span className="pl-2 text-[13px] text-ink-subtle">Future use</span>
+          <Segmented
+            label="Future use, compared with now"
             value={future}
+            onChange={(value) => set({ future: value })}
             options={FUTURES}
-            onValueChange={(value) => set({ future: value })}
           />
-          <DashboardButton
-            variant={search.accounts ? "secondary" : "muted"}
-            size="md"
+          <button
+            type="button"
+            className="btn press"
             aria-pressed={search.accounts === true}
             disabled={view === "drain"}
             onClick={() => set({ accounts: !search.accounts })}
           >
-            Per account
-          </DashboardButton>
-        </>
-      }
-      toolbarActions={
-        <>
-          <span className="pr-2 text-[13px] tabular-nums text-(--obsidian-dashboard-shell-text-muted)">
-            {formatDate(from)} to {formatDate(to - DAY)}
+            {search.accounts ? "Per account: on" : "Per account"}
+          </button>
+          <span className="ml-auto flex items-center gap-1">
+            <button
+              type="button"
+              className="icon-btn press"
+              aria-label="Earlier week"
+              disabled={week <= -4}
+              onClick={() => set({ week: week - 1 })}
+            >
+              <ChevronLeft aria-hidden size={16} />
+            </button>
+            <button
+              type="button"
+              className="btn press"
+              disabled={week === 0}
+              onClick={() => set({ week: 0 })}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              className="icon-btn press"
+              aria-label="Later week"
+              disabled={week >= 4}
+              onClick={() => set({ week: week + 1 })}
+            >
+              <ChevronRight aria-hidden size={16} />
+            </button>
           </span>
-          <DashboardButton
-            variant="ghost"
-            size="icon"
-            aria-label="Earlier week"
-            disabled={week <= -4}
-            onClick={() => set({ week: week - 1 })}
-          >
-            <ChevronLeft aria-hidden />
-          </DashboardButton>
-          <DashboardButton
-            variant="secondary"
-            size="md"
-            disabled={week === 0}
-            onClick={() => set({ week: 0 })}
-          >
-            Today
-          </DashboardButton>
-          <DashboardButton
-            variant="ghost"
-            size="icon"
-            aria-label="Later week"
-            disabled={week >= 4}
-            onClick={() => set({ week: week + 1 })}
-          >
-            <ChevronRight aria-hidden />
-          </DashboardButton>
-        </>
-      }
-    >
-      <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-4 p-4 pt-0">
+        </div>
+
         {quota.isError && !report && (
           <Empty title="The hub could not be reached">{quota.error.message}</Empty>
         )}
         {refresh.isError && (
-          <p role="alert" className="text-[13px] text-critical">
+          <p role="alert" className="mb-3 text-[13px] text-critical">
             Refresh failed: {refresh.error.message}
           </p>
         )}
+
+        {report && advice.length > 0 && (
+          <section
+            className="block enter"
+            style={{ "--i": 2 } as CSSProperties}
+            aria-label="Banked reset advice"
+          >
+            <ul className="pr-list">
+              {advice.map((item) => {
+                const redeemBy = parseTime(item.redeem_by);
+                return (
+                  <li key={`${item.auth_index}:${item.reset_id}`} className="pr-row">
+                    <BrandAvatar provider={item.provider} />
+                    <div className="pr-text">
+                      <p className="pr-title">{ADVICE_TITLES[item.action]}</p>
+                      <p className="pr-sub">
+                        {maskLabel(item.label, showEmails)} · {item.message}
+                        {redeemBy !== null && ` Redeem by ${when(redeemBy, now)}.`}
+                      </p>
+                    </div>
+                    <Pill tone={item.urgency === "urgent" ? "bad" : "warning"}>
+                      {item.urgency === "urgent" ? "Urgent" : "Soon"}
+                    </Pill>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+
+        {report && shown.length === 0 && (
+          <Empty title="No accounts report quota yet">
+            Add an account, or wait for the first request to pass through the hub.
+          </Empty>
+        )}
+
+        {/* While newer history loads, the charts keep what they had. */}
+        <div
+          className={
+            history.isPlaceholderData ? "opacity-60 transition-opacity" : "transition-opacity"
+          }
+        >
+          {report &&
+            shown.map((group, index) => (
+              <ProviderSection
+                key={group.provider}
+                index={index}
+                report={report}
+                history={byAccount}
+                provider={group.provider}
+                now={now}
+                showEmails={showEmails}
+                view={view}
+                burnHours={Number(burn)}
+                future={Number(future)}
+                perAccount={search.accounts === true}
+                from={from}
+                to={to}
+              />
+            ))}
+        </div>
+
         {report && (
-          <>
-            <Advice recommendations={report.recommendations} now={now} showEmails={showEmails} />
-            {shown.length === 0 && (
-              <Empty title="No accounts report quota yet">
-                Add an account, or wait for the first request to pass through the hub.
-              </Empty>
-            )}
-            {/* While newer history loads, the charts keep what they had. */}
-            <div
-              className={
-                history.isPlaceholderData
-                  ? "flex flex-col gap-4 opacity-60 transition-opacity"
-                  : "flex flex-col gap-4 transition-opacity"
-              }
-            >
-              {shown.map((group) => (
-                <ProviderCard
-                  key={group.provider}
-                  report={report}
-                  history={byAccount}
-                  provider={group.provider}
-                  now={now}
-                  showEmails={showEmails}
-                  view={view}
-                  burnHours={Number(burn)}
-                  future={Number(future)}
-                  perAccount={search.accounts === true}
-                  from={from}
-                  to={to}
-                />
-              ))}
-            </div>
-            <p className="px-1 pb-2 text-xs leading-5 text-ink-subtle">
-              Routing is {report.strategy}. The hub reads a provider when a conversation uses an
-              account or when you open this page, at most every{" "}
-              {Math.round(report.min_refresh_interval_seconds / 60)} minutes per account, and never
-              while idle. Projections assume a steady burn rate and leave banked resets unredeemed.
-            </p>
-          </>
+          <p className="pb-2 pt-4 text-xs leading-5 text-ink-subtle">
+            The hub reads a provider when a conversation uses an account or when you open this page,
+            at most every {Math.round(report.min_refresh_interval_seconds / 60)} minutes per
+            account, and never while idle. Projections assume a steady burn rate and leave banked
+            resets unredeemed.
+          </p>
         )}
       </div>
-    </AppShell>
+    </Shell>
   );
 }

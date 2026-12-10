@@ -1,141 +1,47 @@
-import type { ComponentProps, ReactNode } from "react";
+import Claude from "@thesvg/react/claude";
+import Codex from "@thesvg/react/codex";
+import Gemini from "@thesvg/react/gemini";
+import Antigravity from "@thesvg/react/google-antigravity";
+import type { ComponentProps, CSSProperties, ReactNode } from "react";
 
+import { Digits, Sparkline } from "@/components/analytics-dashboard/ui";
 import { cn } from "@/lib/utils";
 
-/** A bordered surface that groups one subject. */
-export function Card({ className, ...props }: ComponentProps<"section">) {
-  return <section className={cn("rounded-xl border border-line bg-panel", className)} {...props} />;
-}
+const BRANDS = { claude: Claude, antigravity: Antigravity, codex: Codex, gemini: Gemini } as const;
 
-type SegmentedProps<T extends string> = {
-  label: string;
-  value: T;
-  options: { value: T; label: string }[];
-  onChange: (value: T) => void;
-};
-
-/** A row of mutually exclusive choices, for two to four short options. */
-export function Segmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: SegmentedProps<T>) {
-  return (
-    <div
-      role="radiogroup"
-      aria-label={label}
-      className="inline-flex h-8 items-center rounded-lg bg-muted p-0.5"
-    >
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          role="radio"
-          aria-checked={option.value === value}
-          onClick={() => onChange(option.value)}
-          className={cn(
-            "h-7 rounded-md px-2.5 text-[13px] font-medium leading-none text-ink-muted outline-none transition-colors focus-visible:ring-2 focus-visible:ring-line-strong",
-            option.value === value
-              ? "bg-control text-ink shadow-[0_0_0_1px_var(--hub-border-strong)]"
-              : "hover:text-ink",
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-type Tone = "neutral" | "good" | "warning" | "serious" | "critical";
-
-const TONE_TEXT: Record<Tone, string> = {
-  neutral: "text-ink-muted",
-  good: "text-good",
-  warning: "text-warning",
-  serious: "text-serious",
-  critical: "text-critical",
-};
-
-/** A short state label. The dot carries the color; the words carry the meaning. */
-export function Badge({
-  tone = "neutral",
-  children,
-  title,
+/** A provider's own logo, from theSVG. Unknown providers get a neutral dot. */
+export function BrandIcon({
+  provider,
+  size = 16,
+  className,
 }: {
-  tone?: Tone;
-  children: ReactNode;
-  title?: string | undefined;
-}) {
-  return (
-    <span
-      title={title}
-      className="inline-flex h-5 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-muted px-1.5 text-xs leading-none text-ink"
-    >
-      {tone !== "neutral" && (
-        <span aria-hidden className={cn("size-1.5 rounded-full bg-current", TONE_TEXT[tone])} />
-      )}
-      {children}
-    </span>
-  );
-}
-
-type MeterProps = {
-  /** 0 to 100. */
-  value: number;
-  label: string;
-  /** Percent kept free before new conversations avoid the account. */
-  reserve?: number;
+  provider: string;
+  size?: number;
   className?: string;
-};
-
-/** How full one limit is. The fill turns amber inside the reserve and red when used up. */
-export function Meter({ value, label, reserve = 0, className }: MeterProps) {
-  const clamped = Math.max(0, Math.min(100, value));
-  const tone =
-    clamped >= 100
-      ? "text-critical"
-      : clamped >= 100 - reserve
-        ? "text-warning"
-        : "text-(--series-1)";
-  return (
-    <div
-      role="meter"
-      aria-label={label}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={Math.round(clamped)}
-      className={cn("relative h-1.5 w-full overflow-hidden rounded-full", tone, className)}
-    >
-      <span aria-hidden className="absolute inset-0 bg-current opacity-15" />
+}) {
+  const Icon = BRANDS[provider as keyof typeof BRANDS];
+  if (!Icon) {
+    return (
       <span
         aria-hidden
-        className="absolute inset-y-0 left-0 rounded-full bg-current"
-        style={{ width: `${clamped}%` }}
+        className={cn("inline-block shrink-0 rounded-full bg-ink-subtle", className)}
+        style={{ width: size * 0.6, height: size * 0.6 }}
       />
-    </div>
-  );
+    );
+  }
+  return <Icon aria-hidden width={size} height={size} className={cn("shrink-0", className)} />;
 }
 
-/** A labelled figure in a card header, with an optional second line saying what it refers to. */
-export function Stat({
-  label,
-  children,
-  detail,
-  title,
-}: {
-  label: string;
-  children: ReactNode;
-  detail?: ReactNode;
-  title?: string;
-}) {
+/** A provider's logo on a round tile, where the block puts a person's avatar. */
+export function BrandAvatar({ provider, size = 40 }: { provider: string; size?: 32 | 40 }) {
   return (
-    <div className="min-w-0" title={title}>
-      <div className="text-[13px] leading-5 text-ink-subtle">{label}</div>
-      <div className="truncate text-[15px] font-medium leading-6 text-ink">{children}</div>
-      {detail && <div className="truncate text-xs leading-4 text-ink-muted">{detail}</div>}
-    </div>
+    <span
+      aria-hidden
+      className="flex shrink-0 items-center justify-center rounded-full bg-fill"
+      style={{ width: size, height: size, boxShadow: "var(--ring)" }}
+    >
+      <BrandIcon provider={provider} size={size * 0.48} />
+    </span>
   );
 }
 
@@ -151,71 +57,127 @@ export function providerColor(provider: string): string {
   return PROVIDER_COLORS[provider] ?? "var(--series-3)";
 }
 
-/** A small mark in the provider's color, beside its name. */
-export function ProviderMark({ provider, className }: { provider: string; className?: string }) {
-  const color = providerColor(provider);
-  if (provider === "claude") {
+type PillTone = "good" | "warning" | "info" | "bad" | "neutral";
+
+/** A short state label in the block's pill and badge styles. The words carry the meaning. */
+export function Pill({
+  tone,
+  children,
+  title,
+}: {
+  tone: PillTone;
+  children: ReactNode;
+  title?: string;
+}) {
+  if (tone === "bad") {
     return (
-      <svg viewBox="0 0 16 16" aria-hidden className={cn("size-4", className)} style={{ color }}>
-        <g stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-          <path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2" />
-        </g>
-      </svg>
+      <span className="badge badge-del" title={title}>
+        {children}
+      </span>
     );
   }
-  if (provider === "antigravity") {
+  if (tone === "neutral") {
     return (
-      <svg viewBox="0 0 16 16" aria-hidden className={cn("size-4", className)} style={{ color }}>
-        <path
-          d="M2.5 13.5 8 2.5l5.5 11"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
+      <span className="tag" title={title}>
+        {children}
+      </span>
     );
   }
+  const kind = tone === "good" ? "merged" : tone === "warning" ? "review" : "open";
   return (
-    <span
-      aria-hidden
-      className={cn("inline-block size-2.5 rounded-full", className)}
-      style={{ background: color }}
-    />
+    <span className="pill" data-kind={kind} title={title}>
+      {children}
+    </span>
   );
 }
 
-/** Shown in place of content that has nothing to show yet. */
+type KpiProps = {
+  label: string;
+  icon: ReactNode;
+  /** The figure. Numbers roll into place; words are shown as they are. */
+  value: string | number;
+  format?: (value: number) => string;
+  /** A short note beside the figure, such as what it is out of. */
+  note?: ReactNode;
+  /** Recent values, oldest first, drawn under the figure. */
+  spark?: number[];
+  sparkTone?: "good" | "bad";
+  index: number;
+  title?: string;
+};
+
+/** One figure in the row of cards at the top of a section. */
+export function Kpi({
+  label,
+  icon,
+  value,
+  format,
+  note,
+  spark,
+  sparkTone = "good",
+  index,
+  title,
+}: KpiProps) {
+  return (
+    <li className="stat enter" style={{ "--i": 2 + index * 0.4 } as CSSProperties} title={title}>
+      <span className="stat-label">
+        <span className="stat-icon inline-flex">{icon}</span>
+        {label}
+      </span>
+      <div className="stat-row">
+        {typeof value === "number" ? (
+          <Digits value={value} format={format} delay={200 + index * 70} className="stat-value" />
+        ) : (
+          <span className="stat-value">{value}</span>
+        )}
+        {note && (
+          <span className="truncate text-right text-xs leading-4 text-ink-subtle">{note}</span>
+        )}
+      </div>
+      {spark && spark.length > 1 ? (
+        <Sparkline data={spark} tone={sparkTone} />
+      ) : (
+        <div aria-hidden className="h-[34px]" />
+      )}
+    </li>
+  );
+}
+
+/** Shown in place of content that has nothing to show yet, in the block's empty style. */
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center gap-1 px-6 py-14 text-center">
-      <div className="text-sm font-medium text-ink">{title}</div>
-      {children && <div className="max-w-md text-[13px] leading-5 text-ink-muted">{children}</div>}
+    <div className="empty enter" style={{ "--i": 2 } as CSSProperties}>
+      <p className="empty-title">{title}</p>
+      {children && <p className="empty-sub">{children}</p>}
     </div>
   );
 }
 
-export function Th({ className, ...props }: ComponentProps<"th">) {
+/** The block's small outlined button, as a button or a link. */
+export function SmallButton({
+  href,
+  className,
+  ...props
+}: ComponentProps<"button"> & { href?: string }) {
+  if (href) {
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        className={cn(
+          "btn-details press inline-flex w-auto! items-center whitespace-nowrap px-3! no-underline",
+          className,
+        )}
+      >
+        {props.children}
+      </a>
+    );
+  }
   return (
-    <th
-      scope="col"
-      className={cn(
-        "h-9 px-3 text-left text-xs font-medium text-ink-subtle first:pl-5 last:pr-5",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export function Td({ className, ...props }: ComponentProps<"td">) {
-  return (
-    <td
-      className={cn(
-        "px-3 py-2.5 align-middle text-[13px] text-ink first:pl-5 last:pr-5",
-        className,
-      )}
+    <button
+      type="button"
+      className={cn("btn-details press w-auto! whitespace-nowrap px-3!", className)}
       {...props}
     />
   );

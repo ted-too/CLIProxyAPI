@@ -1,22 +1,19 @@
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
-import { DashboardButton } from "@/components/block/dashboard-shell";
+import "@/components/block/analytics-dashboard.css";
+import { useTheme } from "@/components/shell";
 import { api } from "@/lib/api";
-import { updateSession, useSession } from "@/lib/session";
+import { updateSession } from "@/lib/session";
 
 /** Asks for the hub's management key and keeps it in this browser. */
 export function SignIn() {
-  const { theme } = useSession();
+  useTheme();
   const [key, setKey] = useState("");
   const verify = useMutation({
     mutationFn: (candidate: string) => api.verifyKey(candidate),
     onSuccess: (_report, candidate) => updateSession({ key: candidate }),
   });
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", theme === "dark");
-  }, [theme]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -24,44 +21,46 @@ export function SignIn() {
   };
 
   return (
-    <main className="obsidian-dashboard-shell flex min-h-dvh items-center justify-center bg-surface px-6">
-      <form
-        onSubmit={submit}
-        className="w-full max-w-sm rounded-xl border border-line bg-panel p-6"
-      >
-        <h1 className="text-base font-semibold text-ink">Sign in to the hub</h1>
-        <p className="mt-1 text-[13px] leading-5 text-ink-muted">
-          Enter the management key. It is kept in this browser only.
-        </p>
-        <label htmlFor="management-key" className="mt-5 block text-[13px] font-medium text-ink">
-          Management key
-        </label>
-        <input
-          id="management-key"
-          type="password"
-          autoComplete="current-password"
-          autoFocus
-          value={key}
-          onChange={(event) => setKey(event.target.value)}
-          aria-invalid={verify.isError}
-          aria-describedby={verify.isError ? "management-key-error" : undefined}
-          className="mt-1.5 h-9 w-full rounded-lg border border-line-strong bg-control px-3 font-mono text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-line-strong"
-        />
-        {verify.isError && (
-          <p id="management-key-error" role="alert" className="mt-2 text-[13px] text-critical">
-            {verify.error.message}
-          </p>
-        )}
-        <DashboardButton
-          type="submit"
-          variant="primary"
-          size="md"
-          className="mt-5 w-full justify-center"
-          disabled={verify.isPending || !key.trim()}
-        >
-          {verify.isPending ? "Checking…" : "Sign in"}
-        </DashboardButton>
-      </form>
-    </main>
+    <div className="h-dvh">
+      <div className="obsidian-analytics-dashboard" data-variant="fill" data-compact={false}>
+        <main className="flex size-full items-center justify-center p-6">
+          <form onSubmit={submit} className="card w-full max-w-sm">
+            <header className="card-head">
+              <h1 className="card-title">Sign in to the hub</h1>
+            </header>
+            <p className="text-[13px] leading-5 text-ink-muted">
+              Enter the management key. It is kept in this browser only.
+            </p>
+            <div className="fields mt-4">
+              <label className="field">
+                <span className="field-label">Management key</span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  autoFocus
+                  value={key}
+                  onChange={(event) => setKey(event.target.value)}
+                  aria-invalid={verify.isError}
+                />
+                {verify.isError && (
+                  <span className="field-hint" data-error role="alert">
+                    {verify.error.message}
+                  </span>
+                )}
+              </label>
+            </div>
+            <div className="mt-4">
+              <button
+                type="submit"
+                className="btn btn-primary press"
+                disabled={verify.isPending || !key.trim()}
+              >
+                {verify.isPending ? "Checking…" : "Sign in"}
+              </button>
+            </div>
+          </form>
+        </main>
+      </div>
+    </div>
   );
 }
