@@ -515,7 +515,7 @@ func (t *Tracker) Report(ctx context.Context, now time.Time, limit, days int) Re
 		sort.Strings(conv.Models)
 		switch {
 		// Only a provider that reports cache writes can show a rewrite.
-		case conv.CacheReporting == ReportingReadWrite && s.Cold.Unexplained >= 2:
+		case conv.CacheReporting == ReportingReadWrite && rewriting(s.Cold.Unexplained, s.Total.Requests):
 			conv.Verdict = VerdictRewriting
 			report.Findings = append(report.Findings, Finding{
 				Severity: "warning", Code: "cache_rewriting", SessionID: s.ID,
@@ -557,4 +557,12 @@ func contains(list []string, value string) bool {
 		}
 	}
 	return false
+}
+
+// rewriting reports whether unexplained cold turns are a pattern rather than
+// an occasional miss: at least two, and at least one request in ten. A long
+// conversation that reads nearly everything from cache has a few cold turns
+// without anything being wrong.
+func rewriting(unexplained, requests int64) bool {
+	return unexplained >= 2 && unexplained*10 >= requests
 }

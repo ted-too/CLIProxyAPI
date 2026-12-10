@@ -1,0 +1,195 @@
+// Shapes of the hub's management API, as documented in HOMELAB.md.
+
+export type QuotaWindow = {
+  id: string;
+  kind: "session" | "weekly";
+  label: string;
+  models?: string[];
+  except_models?: string[];
+  used_percent: number;
+  resets_at?: string;
+  burn_percent_per_minute?: number;
+  reserve_percent?: number;
+};
+
+export type BankedReset = {
+  id: string;
+  label: string;
+  clears: string[] | null;
+  count: number;
+  expires_at?: string;
+  usable: boolean;
+  requires_limit: boolean;
+  unavailable_reason?: string;
+};
+
+export type QuotaAccount = {
+  auth_index: string;
+  provider: string;
+  label: string;
+  plan?: string;
+  checked_at: string;
+  usage_at: string;
+  error?: string;
+  windows: QuotaWindow[];
+  banked_resets: BankedReset[];
+};
+
+export type RoutingBasis =
+  | "window_reset"
+  | "banked_reset_expiry"
+  | "no_deadline"
+  | "exhausted"
+  | "near_limit"
+  | "unknown";
+
+export type RankedAccount = {
+  rank: number;
+  auth_index: string;
+  label: string;
+  deadline?: string;
+  basis: RoutingBasis;
+  basis_id?: string;
+  blocked: boolean;
+};
+
+export type ProviderRouting = {
+  provider: string;
+  models?: string[];
+  order: RankedAccount[];
+};
+
+export type Recommendation = {
+  auth_index: string;
+  provider: string;
+  label: string;
+  reset_id: string;
+  reset_label: string;
+  count: number;
+  action: "redeem_now" | "redeem_before_expiry" | "let_expire" | "hold";
+  reason: string;
+  message: string;
+  urgency: "urgent" | "soon" | "none";
+  expires_at?: string;
+  redeem_by?: string;
+  refills: { window_id: string; label: string; used_percent: number }[];
+};
+
+export type QuotaReport = {
+  generated_at: string;
+  strategy: string;
+  min_refresh_interval_seconds: number;
+  accounts: QuotaAccount[];
+  routing: ProviderRouting[];
+  recommendations: Recommendation[];
+};
+
+/** One reading: `t` and `r` (the window's reset time, 0 or absent while unknown) in Unix seconds. */
+export type HistoryPoint = { t: number; u: number; r?: number };
+
+export type WindowHistory = {
+  id: string;
+  kind?: "session" | "weekly";
+  label?: string;
+  models?: string[];
+  except_models?: string[];
+  points: HistoryPoint[];
+};
+
+export type AccountHistory = {
+  auth_index: string;
+  provider: string;
+  label: string;
+  windows: WindowHistory[];
+};
+
+export type QuotaHistory = {
+  from: string;
+  to: string;
+  persisted: boolean;
+  accounts: AccountHistory[];
+};
+
+export type CacheTally = {
+  requests: number;
+  input_tokens: number;
+  uncached_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  hit_rate: number;
+};
+
+export type CacheDay = CacheTally & { date: string; moves: number; resent_tokens: number };
+
+export type CacheAccount = {
+  auth_index: string;
+  provider: string;
+  label: string;
+  total: CacheTally;
+  last_hour?: CacheTally;
+  days: CacheDay[] | null;
+};
+
+export type CacheConversation = {
+  session_id: string;
+  provider: string;
+  models: string[] | null;
+  accounts: string[] | null;
+  started_at: string;
+  last_at: string;
+  moves: number;
+  resent_tokens: number;
+  compactions: number;
+  cold_requests: { account_changed: number; idle_gap: number; unexplained: number };
+  cache_reporting?: string;
+  verdict: "healthy" | "moved" | "rewriting" | string;
+  total: CacheTally;
+};
+
+export type CacheFinding = {
+  code: string;
+  severity?: string;
+  message: string;
+  auth_index?: string;
+  session_id?: string;
+};
+
+export type CacheReport = {
+  generated_at: string;
+  from_date: string;
+  to_date: string;
+  persisted: boolean;
+  total: CacheTally;
+  moves: number;
+  resent_tokens: number;
+  accounts: CacheAccount[];
+  conversations: CacheConversation[];
+  findings: CacheFinding[] | null;
+};
+
+export type Credential = {
+  id: string;
+  auth_index: string;
+  name: string;
+  provider?: string;
+  type?: string;
+  label?: string;
+  email?: string;
+  account?: string;
+  account_type?: string;
+  status?: string;
+  status_message?: string;
+  disabled?: boolean;
+  unavailable?: boolean;
+  quota_blocked?: boolean;
+  requires_sign_in?: boolean;
+  access_token_expires_at?: string;
+  created_at?: string;
+  updated_at?: string;
+  success?: number;
+  failed?: number;
+  cooldowns?: { model?: string; until?: string; reason?: string }[] | null;
+};
+
+export type CredentialList = { files: Credential[]; observed_at?: string };

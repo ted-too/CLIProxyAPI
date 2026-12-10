@@ -49,9 +49,13 @@ on ordinary responses can also implement `quota.LiveObserver`, which keeps
 usage current at no extra upstream cost. Claude has both; Antigravity has a
 source.
 
-Reads are demand-driven. A credential is read when a new session is routed or
-the report is requested, at most once per 5 minutes (30 minutes while live
-usage is flowing), counting failed attempts. An idle proxy reads nothing.
+Reads are demand-driven. A credential is read when a new session is routed,
+when a request it served finishes, or when the report is requested, at most
+once per 5 minutes (30 minutes while live usage is flowing), counting failed
+attempts. An idle proxy reads nothing.
+
+Each reading that differs from the last is kept as history, one KV value per
+UTC day for 35 days, so the dashboard can draw how each limit filled.
 State is kept in the KV store for 24 hours, so a restart shortly after a read
 makes no upstream call.
 
@@ -103,11 +107,41 @@ Code: `sdk/cliproxy/auth/selector_soonest_reset.go`.
 tallies, per credential and per conversation, how much input was read from
 cache, written to it, or sent uncached. A turn that should have read its
 previous prompt and did not is classified as an account change, an idle gap or
-unexplained. Compactions and side requests on another model are not counted.
+unexplained. A conversation is flagged as rewriting when unexplained cold
+turns number at least two and at least one request in ten. Compactions and side requests on another model are not counted.
 
 Tallies live in the KV store: one value per UTC day (90-day TTL) and the 200
 most recent conversations (7-day TTL), written every 15 minutes when changed
 and on shutdown.
+
+## Dashboard
+
+`dashboard/` is the control panel: a single-page app (Vite+, TanStack Router
+and Query, Tailwind 4, the Obsidian UI dashboard shell) that builds to one
+file. The proxy serves it as `static/management.html` at `/management.html`;
+set `management.disable-auto-update-panel: true` so upstream's panel does not
+replace it.
+
+- **Quota**: each provider's pool of weekly allowance, recorded and projected,
+  with burn rate, time to empty, the routing order, per-account limits and
+  banked-reset advice.
+- **Cache**: share of input read from cache by day, account and conversation.
+- **Accounts**: state of each credential, pause and resume, and signing a new
+  one in.
+
+It asks providers nothing by itself: it polls the quota report with
+`refresh=none`, and asks for `refresh=due` only when the page is opened or
+the tab regains focus.
+
+```sh
+cd dashboard
+bun install
+HUB_URL=https://your-hub:8317 bun run dev   # proxies the API to a running hub
+bun run check                               # format, lint, types, knip, tests
+bun run build                               # dist/index.html
+```
+
+`dashboard/go.mod` only keeps Go tooling out of `node_modules`.
 
 ## Management API
 
@@ -116,8 +150,13 @@ redeems a banked reset.
 
 ### `GET /v8/management/routing/quota`
 
-Query: `model` (return only the order this model gets), `refresh=true` (read
-every credential first).
+Query: `model` (return only the order this model gets), `refresh`:
+
+- `due` (default): credentials last read more than
+  `min_refresh_interval_seconds` ago are re-read in the background.
+- `none`: answer from what is known and ask no provider. A page that stays
+  open should use this between the moments someone looks at it.
+- `all` (or `true`): read every credential first.
 
 | Field | Meaning |
 |---|---|
@@ -135,6 +174,18 @@ every credential first).
 `action` is one of `redeem_now` (a limit is used up on every account of the
 provider), `redeem_before_expiry`, `let_expire` (nothing to refill) or `hold`.
 `urgency` is `urgent`, `soon` or `none`.
+
+### `GET /v8/management/routing/quota/history`
+
+Query: `days` (default 14, max 35). Asks no provider.
+
+| Field | Meaning |
+|---|---|
+| `from`, `to` | The span covered. |
+| `persisted` | `false` when the KV store is off and history is memory-only. |
+| `accounts[]` | `auth_index`, `provider`, `label`, `windows[]`. |
+| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models` (the window's current details) and `points[]`. |
+| `points[]` | `t` (Unix seconds), `u` (used percent), `r` (the window's reset time in Unix seconds, absent while unknown). A point is written only when a reading changes. |
 
 ### `GET /v8/management/observability/cache`
 

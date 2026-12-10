@@ -16,7 +16,11 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-const maxQuotaBody = 4 << 20
+const (
+	maxQuotaBody = 4 << 20
+	// maxErrorMessage caps how much of a provider's error text is kept.
+	maxErrorMessage = 160
+)
 
 // Client makes credentialed upstream calls. *coreauth.Manager implements it.
 type Client interface {
@@ -57,6 +61,14 @@ func fetchJSON(ctx context.Context, client Client, auth *coreauth.Auth, method, 
 		return nil, errRead
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// The provider's own words say what to do about it, for example
+		// "Verify your account to continue."
+		if message := strings.TrimSpace(ojson.NewDoc(data).Get("error.message").String()); message != "" {
+			if len(message) > maxErrorMessage {
+				message = message[:maxErrorMessage]
+			}
+			return nil, fmt.Errorf("status %d: %s", resp.StatusCode, message)
+		}
 		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 	return data, nil

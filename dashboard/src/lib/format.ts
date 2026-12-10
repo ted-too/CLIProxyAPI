@@ -1,0 +1,87 @@
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** 1 decimal under 10, none above: 3.7%, 42%, 555%. */
+export function percent(value: number, digits?: number): string {
+  const places =
+    digits ?? (Math.abs(value) < 10 && Math.abs(value - Math.round(value)) >= 0.05 ? 1 : 0);
+  return `${value.toFixed(places)}%`;
+}
+
+/** "12 min", "15h 49m", "2d 18h", "27 days". */
+export function duration(ms: number): string {
+  const abs = Math.abs(ms);
+  if (abs < MINUTE) return "under a minute";
+  if (abs < HOUR) return `${Math.round(abs / MINUTE)} min`;
+  if (abs < 2 * DAY) return `${Math.floor(abs / HOUR)}h ${Math.floor((abs % HOUR) / MINUTE)}m`;
+  if (abs < 7 * DAY) return `${Math.floor(abs / DAY)}d ${Math.floor((abs % DAY) / HOUR)}h`;
+  return `${Math.round(abs / DAY)} days`;
+}
+
+const dayTime = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  hour: "numeric",
+  minute: "2-digit",
+});
+const dateTime = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+
+/** "Tue 10:00 am" within a week of now, "Dec 16, 2:15 pm" beyond. */
+export function when(ms: number, now: number): string {
+  return Math.abs(ms - now) < 6 * DAY ? dayTime.format(ms) : dateTime.format(ms);
+}
+
+export const formatDate = (ms: number) => shortDate.format(ms);
+/** "Fri 23", whatever order the locale would put them in. */
+export const formatWeekday = (ms: number) => `${weekday.format(ms)} ${new Date(ms).getDate()}`;
+const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+/** "Thu 17, 8:31 am": a moment on a chart that spans more than one week. */
+export const formatMoment = (ms: number) => `${formatWeekday(ms)}, ${timeOfDay.format(ms)}`;
+
+/** "in 3h 2m" or "4 min ago". */
+export function relative(ms: number, now: number): string {
+  const delta = ms - now;
+  if (Math.abs(delta) < MINUTE) return "just now";
+  return delta > 0 ? `in ${duration(delta)}` : `${duration(delta)} ago`;
+}
+
+/** 1,284 / 12.9K / 4.2M / 1.1B */
+export function compact(value: number): string {
+  const abs = Math.abs(value);
+  if (abs < 10_000) return Math.round(value).toLocaleString();
+  if (abs < 1_000_000) return `${(value / 1000).toFixed(abs < 100_000 ? 1 : 0)}K`;
+  if (abs < 1_000_000_000) return `${(value / 1_000_000).toFixed(abs < 100_000_000 ? 1 : 0)}M`;
+  return `${(value / 1_000_000_000).toFixed(1)}B`;
+}
+
+/** Hides most of an address: "te•••@2labs.io". Other labels are returned as they are. */
+export function maskLabel(label: string, show: boolean): string {
+  if (show) return label;
+  const at = label.indexOf("@");
+  if (at <= 0) return label;
+  return `${label.slice(0, Math.min(2, at))}•••${label.slice(at)}`;
+}
+
+export function parseTime(value: string | undefined | null): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) || ms <= 0 ? null : ms;
+}
+
+export const PROVIDER_NAMES: Record<string, string> = {
+  claude: "Claude",
+  antigravity: "Antigravity",
+  codex: "Codex",
+  gemini: "Gemini",
+};
+
+export function providerName(provider: string): string {
+  return PROVIDER_NAMES[provider] ?? provider.charAt(0).toUpperCase() + provider.slice(1);
+}

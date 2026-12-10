@@ -253,6 +253,13 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 	if errFetch != nil {
 		// Keep the last good data; staleness is judged from CheckedAt.
 		snapshot.Error = errFetch.Error()
+		// A credential that has never been read still reports lists, not null.
+		if snapshot.Windows == nil {
+			snapshot.Windows = []Window{}
+		}
+		if snapshot.BankedResets == nil {
+			snapshot.BankedResets = []BankedReset{}
+		}
 		t.snapshots[auth.ID] = snapshot
 		if ctx.Err() == nil {
 			log.Warnf("quota: refresh failed auth=%s provider=%s: %v", snapshot.AuthIndex, snapshot.Provider, errFetch)

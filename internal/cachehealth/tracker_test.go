@@ -196,3 +196,20 @@ func TestSessionTableIsBounded(t *testing.T) {
 		t.Fatal("oldest conversation was not evicted")
 	}
 }
+
+func TestAFewColdTurnsInALongConversationAreNotARewrite(t *testing.T) {
+	for _, tc := range []struct {
+		unexplained, requests int64
+		want                  bool
+	}{
+		{1, 2, false},   // one miss is never a pattern
+		{2, 4, true},    // half the conversation missed
+		{3, 30, true},   // one in ten
+		{4, 142, false}, // a long conversation reading nearly everything from cache
+		{15, 142, true}, // the same conversation missing often
+	} {
+		if got := rewriting(tc.unexplained, tc.requests); got != tc.want {
+			t.Fatalf("rewriting(%d, %d) = %v, want %v", tc.unexplained, tc.requests, got, tc.want)
+		}
+	}
+}
