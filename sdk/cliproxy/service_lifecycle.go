@@ -62,6 +62,7 @@ func (s *Service) Run(ctx context.Context) error {
 	// Cache-health tallies are built from the same usage records, whether or
 	// not the statistics queue is enabled.
 	usage.RegisterNamedPlugin("cache-health", cachehealth.Default())
+	usage.RegisterNamedPlugin("quota-reads", quota.Default())
 	cfg := s.currentConfig()
 	homeEnabled := cfg != nil && cfg.Home.Enabled
 	if homeEnabled {

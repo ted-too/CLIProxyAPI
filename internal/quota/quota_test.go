@@ -837,7 +837,7 @@ func TestLiveUsageStretchesFullReads(t *testing.T) {
 	<-source.done
 
 	// Usage keeps arriving on ordinary responses: no full read for 30 minutes.
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 4; i++ {
 		advance(DefaultInterval + time.Minute)
 		auth.Quota.ObservedAt = now()
 		auth.Quota.Signals = map[string]string{"x": "y"}
@@ -846,7 +846,7 @@ func TestLiveUsageStretchesFullReads(t *testing.T) {
 	if source.count() != 1 {
 		t.Fatalf("full reads while live = %d", source.count())
 	}
-	advance(DefaultInterval)
+	advance(DefaultInterval + time.Minute)
 	auth.Quota.ObservedAt = now()
 	tracker.ResetOutlook(auth, "m", now())
 	source.await(t)

@@ -76,6 +76,7 @@ func (t *Tracker) Flush(ctx context.Context) {
 	for authID, state := range states {
 		kvstore.KVSetJSONBestEffort(ctx, authKey(authID), state, maxDeadlineAge)
 	}
+	t.flushHistory(ctx)
 }
 
 // restore loads stored state for the given credentials. A restored

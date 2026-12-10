@@ -2,6 +2,7 @@ package managementv8
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,21 +15,30 @@ import (
 // the order new sessions would try them in, and advice on each banked reset.
 //
 // Query parameters:
-//   - model: compute the routing order for this model's limits. Empty means
-//     limits that cover every model.
-//   - refresh: "true" re-reads every credential's quota before answering.
+//   - model: return only the routing order this model gets. Without it there
+//     is one order per model family.
+//   - refresh: "all" (or "true") re-reads every credential before answering;
+//     "none" answers from what is already known and asks no provider; the
+//     default, "due", re-reads in the background the credentials last read
+//     more than min_refresh_interval_seconds ago, which then appear on the
+//     next request.
 //
-// Quota is read on demand. Without refresh, accounts last read more than
-// min_refresh_interval_seconds ago are re-read in the background and appear
-// on the next request; an idle proxy makes no upstream calls.
+// Quota is read on demand; an idle proxy makes no upstream calls.
 //
 // The endpoint is read-only: the proxy never redeems a banked reset.
 func (h *Handler) GetRoutingQuota(c *gin.Context) {
 	tracker := quota.Default()
-	if refresh := strings.ToLower(strings.TrimSpace(c.Query("refresh"))); refresh == "true" || refresh == "1" {
+	model := strings.TrimSpace(c.Query("model"))
+	var report quota.Report
+	switch strings.ToLower(strings.TrimSpace(c.Query("refresh"))) {
+	case "all", "true", "1":
 		tracker.RefreshAll(c.Request.Context(), true)
+		report = tracker.CachedReport(model, time.Now())
+	case "none", "false", "0":
+		report = tracker.CachedReport(model, time.Now())
+	default:
+		report = tracker.Report(model, time.Now())
 	}
-	report := tracker.Report(strings.TrimSpace(c.Query("model")), time.Now())
 	strategy := ""
 	if h != nil && h.authManager != nil {
 		strategy = coreauth.SelectorStrategyName(h.authManager.Selector())
@@ -42,4 +52,19 @@ func (h *Handler) GetRoutingQuota(c *gin.Context) {
 		"routing":                      report.Routing,
 		"recommendations":              report.Recommendations,
 	})
+}
+
+// GetRoutingQuotaHistory returns how each credential's limit windows filled
+// over time, as the readings the proxy already took. It asks no provider.
+//
+// Query parameters:
+//   - days: how many days back, default 14, at most quota.MaxHistoryDays.
+func (h *Handler) GetRoutingQuotaHistory(c *gin.Context) {
+	days := 14
+	if raw := strings.TrimSpace(c.Query("days")); raw != "" {
+		if parsed, errParse := strconv.Atoi(raw); errParse == nil && parsed > 0 {
+			days = parsed
+		}
+	}
+	c.JSON(http.StatusOK, quota.Default().History(c.Request.Context(), days, time.Now()))
 }

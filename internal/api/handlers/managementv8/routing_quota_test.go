@@ -53,3 +53,43 @@ func TestGetRoutingQuotaServesReport(t *testing.T) {
 		t.Fatalf("recommendation: %s", rec.Raw)
 	}
 }
+
+func TestGetRoutingQuotaHistoryServesReadings(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Now().UTC()
+	reset := now.Add(72 * time.Hour)
+	put := func(at time.Time, used float64) {
+		quota.Default().Put(quota.Snapshot{
+			AuthID: "quota-history-endpoint-test", AuthIndex: "idx-history", Provider: "claude", Label: "history tester", CheckedAt: at, UsageAt: at,
+			Windows: []quota.Window{{ID: "seven_day", Kind: quota.KindWeekly, Label: "Weekly limit", UsedPercent: used, ResetsAt: &reset}},
+		})
+	}
+	put(now.Add(-time.Hour), 40)
+	put(now, 45)
+	t.Cleanup(func() { quota.Default().RefreshAll(t.Context(), true) })
+
+	handler := NewHandler(coreauth.NewManager(nil, nil, nil))
+	router := gin.New()
+	router.GET("/v8/management/routing/quota/history", handler.GetRoutingQuotaHistory)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v8/management/routing/quota/history?days=2", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", w.Code, w.Body.String())
+	}
+	var found bool
+	ojson.NewDoc(w.Body.Bytes()).Get("accounts").ForEach(func(_, account ojson.Result) bool {
+		if account.Get("auth_index").String() != "idx-history" {
+			return true
+		}
+		found = true
+		window := account.Get("windows.0")
+		if window.Get("id").String() != "seven_day" || window.Get("kind").String() != quota.KindWeekly ||
+			window.Get("points.#").Int() != 2 || window.Get("points.1.u").Float() != 45 || window.Get("points.1.r").Int() != reset.Truncate(time.Minute).Unix() {
+			t.Fatalf("history window: %s", window.Raw)
+		}
+		return false
+	})
+	if !found {
+		t.Fatalf("account missing from %s", w.Body.String())
+	}
+}

@@ -110,6 +110,7 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 			if live, at := observer.Observe(auth); len(live) > 0 && at.After(snapshot.UsageAt) && at.After(snapshot.CheckedAt) {
 				snapshot = overlay(snapshot, live, at)
 				t.snapshots[authID] = snapshot
+				t.recordLocked(snapshot)
 			}
 		}
 	}

@@ -97,6 +97,13 @@ func (t *Tracker) Report(model string, now time.Time) Report {
 	// data: accounts read more than DefaultInterval ago are re-read in the
 	// background and show up on the next request.
 	t.RefreshDue()
+	return t.CachedReport(model, now)
+}
+
+// CachedReport builds the same picture from what is already known, without
+// asking any provider. A page that stays open uses it between the moments
+// someone actually looks.
+func (t *Tracker) CachedReport(model string, now time.Time) Report {
 	snapshots := t.Snapshots()
 	report := Report{
 		GeneratedAt:               now.UTC(),

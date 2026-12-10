@@ -45,23 +45,30 @@ type Tracker struct {
 	inflight  map[string]bool
 	attempted map[string]time.Time
 	burn      map[string]*burnState
-	ctx       context.Context
-	creds     Credentials
-	cfg       func() *config.Config
-	now       func() time.Time
-	startOnce sync.Once
+	// history holds recent days of usage readings; see history.go.
+	history      map[string]dayHistory
+	historyLast  map[string]HistoryPoint
+	historyDirty map[string]bool
+	ctx          context.Context
+	creds        Credentials
+	cfg          func() *config.Config
+	now          func() time.Time
+	startOnce    sync.Once
 }
 
 // NewTracker builds a tracker with the given sources.
 func NewTracker(sources ...Source) *Tracker {
 	t := &Tracker{
-		snapshots: make(map[string]Snapshot),
-		sources:   make(map[string]Source),
-		inflight:  make(map[string]bool),
-		attempted: make(map[string]time.Time),
-		burn:      make(map[string]*burnState),
-		ctx:       context.Background(),
-		now:       time.Now,
+		snapshots:    make(map[string]Snapshot),
+		sources:      make(map[string]Source),
+		inflight:     make(map[string]bool),
+		attempted:    make(map[string]time.Time),
+		burn:         make(map[string]*burnState),
+		history:      make(map[string]dayHistory),
+		historyLast:  make(map[string]HistoryPoint),
+		historyDirty: make(map[string]bool),
+		ctx:          context.Background(),
+		now:          time.Now,
 	}
 	for _, source := range sources {
 		if source != nil {
@@ -101,6 +108,7 @@ func (t *Tracker) Start(ctx context.Context) {
 		if creds != nil {
 			t.restore(ctx, creds.List())
 		}
+		t.startHistory(ctx)
 		first := make(chan struct{})
 		go func() {
 			t.refreshAll(ctx, true, true)
@@ -264,6 +272,7 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 		snapshot.BankedResets = []BankedReset{}
 	}
 	t.snapshots[auth.ID] = snapshot
+	t.recordLocked(snapshot)
 	go t.save(ctx, auth.ID)
 }
 
@@ -271,6 +280,7 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 func (t *Tracker) Put(snapshot Snapshot) {
 	t.mu.Lock()
 	t.snapshots[snapshot.AuthID] = snapshot
+	t.recordLocked(snapshot)
 	t.mu.Unlock()
 }
 
