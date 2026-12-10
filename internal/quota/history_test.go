@@ -207,3 +207,26 @@ func TestAntigravityTriesEachHostAndKeepsWhatAnswers(t *testing.T) {
 		t.Fatalf("working snapshot %+v", got)
 	}
 }
+
+func TestLiveWholePercentsDoNotUndoAFinerReading(t *testing.T) {
+	reset := at("2026-12-14T07:00:00Z")
+	stored := snapshot("a", []Window{{ID: "seven_day", Kind: KindWeekly, UsedPercent: 4.4, ResetsAt: reset}})
+	live := func(used float64, resetsAt *time.Time) Snapshot {
+		return overlay(stored, []Window{{ID: "seven_day", Kind: KindWeekly, UsedPercent: used, ResetsAt: resetsAt}}, testNow)
+	}
+	// 4 is 4.4 rounded down: the finer figure stands.
+	if got := live(4, reset).Windows[0].UsedPercent; got != 4.4 {
+		t.Fatalf("rounded-down live figure replaced a finer one: %v", got)
+	}
+	// Real movement either way is taken: more use, or a banked reset redeemed.
+	if got := live(5, reset).Windows[0].UsedPercent; got != 5 {
+		t.Fatalf("higher live figure not taken: %v", got)
+	}
+	if got := live(0, reset).Windows[0].UsedPercent; got != 0 {
+		t.Fatalf("a refill inside the window not taken: %v", got)
+	}
+	// A new window starts from whatever the provider says.
+	if got := live(4, at("2026-12-21T07:00:00Z")).Windows[0].UsedPercent; got != 4 {
+		t.Fatalf("figure for a new window not taken: %v", got)
+	}
+}

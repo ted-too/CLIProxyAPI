@@ -145,7 +145,14 @@ func overlay(snapshot Snapshot, live []Window, at time.Time) Snapshot {
 		found := false
 		for i := range windows {
 			if windows[i].ID == observed.ID {
-				windows[i].UsedPercent = observed.UsedPercent
+				// A live report may be rounded down to a whole percent. Inside the
+				// same window, a figure under one percent lower than a finer
+				// reading is that rounding, not usage going down.
+				rounding := windows[i].UsedPercent-observed.UsedPercent > 0 && windows[i].UsedPercent-observed.UsedPercent < 1 &&
+					(observed.ResetsAt == nil || (windows[i].ResetsAt != nil && windows[i].ResetsAt.Truncate(time.Minute).Equal(observed.ResetsAt.Truncate(time.Minute))))
+				if !rounding {
+					windows[i].UsedPercent = observed.UsedPercent
+				}
 				if observed.ResetsAt != nil {
 					windows[i].ResetsAt = observed.ResetsAt
 				}
