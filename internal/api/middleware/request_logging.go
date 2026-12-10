@@ -415,7 +415,7 @@ func shouldCaptureRequestBody(loggerEnabled bool, req *http.Request) bool {
 func captureRequestInfo(c *gin.Context, captureBody bool) (*RequestInfo, error) {
 	// Capture URL with sensitive query parameters masked
 	maskedQuery := util.MaskSensitiveQuery(c.Request.URL.RawQuery)
-	url := c.Request.URL.Path
+	url := util.MaskSensitivePath(c.Request.URL.Path)
 	if maskedQuery != "" {
 		url += "?" + maskedQuery
 	}

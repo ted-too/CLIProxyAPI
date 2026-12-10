@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v8/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/middleware"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/modules/antigravitynative"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/live"
 	codexmodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/models"
@@ -155,6 +156,11 @@ func (s *Server) setupRoutes() {
 		v1beta.POST("/models/*action", geminiHandlers.GeminiHandler)
 		v1beta.GET("/models/*action", s.geminiGetHandler(geminiHandlers))
 	}
+
+	// Antigravity agent native pass-through (homelab fork). The client is pointed
+	// here with CLOUD_CODE_URL=https://<hub>/ag/<api-key>.
+	agNative := antigravitynative.NewHandler(s.handlers.AuthManager)
+	s.engine.Any("/ag/:key/*rest", antigravitynative.KeyFromPath, AuthMiddleware(s.accessManager), agNative.Handle)
 
 	// Root endpoint
 	s.engine.GET("/", func(c *gin.Context) {
