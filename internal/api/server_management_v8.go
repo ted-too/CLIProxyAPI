@@ -43,6 +43,7 @@ func (s *Server) registerManagementV8Routes() {
 	}
 	v8.DELETE("/routing/session-affinity", mgmtV8.DeleteSessionAffinity)
 	v8.GET("/routing/quota", mgmtV8.GetRoutingQuota)
+	v8.GET("/observability/cache", mgmtV8.GetCacheHealth)
 	v8.GET("/routing/model-definitions/:channel", s.mgmt.GetStaticModelDefinitions)
 	v8.POST("/routing/model-definitions/refresh", s.mgmt.RefreshModelDefinitions)
 	v8.POST("/models/refresh", s.mgmt.RefreshModelDefinitions)

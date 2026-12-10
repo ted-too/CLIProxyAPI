@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/cachehealth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
@@ -58,6 +59,9 @@ func (s *Service) Run(ctx context.Context) error {
 	s.startModelCatalogUpdaters(ctx)
 
 	usage.StartDefault(ctx)
+	// Cache-health tallies are built from the same usage records, whether or
+	// not the statistics queue is enabled.
+	usage.RegisterNamedPlugin("cache-health", cachehealth.Default())
 	cfg := s.currentConfig()
 	homeEnabled := cfg != nil && cfg.Home.Enabled
 	if homeEnabled {
