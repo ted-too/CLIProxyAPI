@@ -1,0 +1,118 @@
+// Package quota keeps a provider-agnostic view of each credential's limits:
+// how much of every limit window is used, when it resets, and which banked
+// resets the account holds. Routing uses it to burn quota that would be lost
+// soonest, and the management API serves it together with advice on when a
+// banked reset is worth redeeming. The package never redeems anything.
+package quota
+
+import (
+	"strings"
+	"time"
+)
+
+// Window kinds.
+const (
+	// KindSession is a short rolling limit (for example a 5-hour window).
+	KindSession = "session"
+	// KindWeekly is a long limit whose unused share is lost at reset.
+	KindWeekly = "weekly"
+)
+
+// Window is one limit on a credential.
+type Window struct {
+	// ID is stable per provider; banked resets refer to windows by ID.
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+	// Models restricts the window to models whose ID contains one of these
+	// lowercase fragments. Empty means every model.
+	Models []string `json:"models,omitempty"`
+	// ExceptModels excludes models whose ID contains one of these fragments.
+	ExceptModels []string `json:"except_models,omitempty"`
+	// UsedPercent is 0-100.
+	UsedPercent float64 `json:"used_percent"`
+	// ResetsAt is nil while the window has not started.
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
+}
+
+// AppliesTo reports whether the window limits the given model. An empty model
+// matches only windows that cover every model.
+func (w Window) AppliesTo(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	for _, fragment := range w.ExceptModels {
+		if fragment != "" && strings.Contains(model, fragment) {
+			return false
+		}
+	}
+	if len(w.Models) == 0 {
+		return true
+	}
+	for _, fragment := range w.Models {
+		if fragment != "" && strings.Contains(model, fragment) {
+			return true
+		}
+	}
+	return false
+}
+
+// BankedReset is a stored limit reset the account owner can redeem.
+type BankedReset struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	// Clears lists the window IDs the reset refills.
+	Clears []string `json:"clears"`
+	// Count is how many redemptions are left.
+	Count     int        `json:"count"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// Usable is false while the provider would refuse a redemption.
+	Usable bool `json:"usable"`
+	// RequiresLimit means the provider only accepts it once a limit is hit.
+	RequiresLimit     bool   `json:"requires_limit"`
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
+}
+
+// Snapshot is the last known quota state of one credential.
+type Snapshot struct {
+	AuthID       string        `json:"auth_id"`
+	AuthIndex    string        `json:"auth_index"`
+	Provider     string        `json:"provider"`
+	Label        string        `json:"label"`
+	Plan         string        `json:"plan,omitempty"`
+	CheckedAt    time.Time     `json:"checked_at"`
+	Error        string        `json:"error,omitempty"`
+	Windows      []Window      `json:"windows"`
+	BankedResets []BankedReset `json:"banked_resets"`
+}
+
+func (s Snapshot) window(id string) (Window, bool) {
+	for _, w := range s.Windows {
+		if w.ID == id {
+			return w, true
+		}
+	}
+	return Window{}, false
+}
+
+func parseTime(raw string) *time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if parsed, errParse := time.Parse(layout, raw); errParse == nil {
+			utc := parsed.UTC()
+			return &utc
+		}
+	}
+	return nil
+}
+
+func clampPercent(value float64) float64 {
+	if value < 0 {
+		return 0
+	}
+	if value > 100 {
+		return 100
+	}
+	return value
+}

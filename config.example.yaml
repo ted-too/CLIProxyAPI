@@ -198,7 +198,14 @@ access:
 
 # Routing strategy for selecting credentials when multiple match.
 routing:
-  strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first
+  strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first, soonest-reset
+  # soonest-reset sends new sessions to the credential whose unused quota would be lost
+  # soonest: the earliest weekly limit reset, or a banked reset about to expire unredeemed.
+  # Credentials that are exhausted, or within 5% of a session limit, go last. It applies to
+  # every provider with a quota source (Claude and Antigravity); others fall back to
+  # round-robin. Combine it with session-affinity so running sessions keep their credential.
+  # GET /v8/management/routing/quota returns the limits, the routing order and banked-reset
+  # advice. The proxy never redeems a banked reset itself.
   # weighted-round-robin uses each credential's integer weight (default 1, maximum 1,000,000).
   # Non-positive weights exclude the credential while this strategy is active.
   # Sticky requests (including inherited and LCP bindings) also consume weighted credits

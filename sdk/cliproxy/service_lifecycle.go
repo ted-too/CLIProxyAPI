@@ -9,6 +9,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
@@ -104,6 +105,15 @@ func (s *Service) Run(ctx context.Context) error {
 		interval := 15 * time.Minute
 		s.coreManager.StartAutoRefresh(ctx, interval)
 		log.Infof("core auth auto-refresh started (interval=%s)", interval)
+		// Quota tracking feeds the soonest-reset strategy and the management
+		// quota report. It only reads provider usage endpoints.
+		quota.Default().Bind(s.coreManager, func() *config.Config {
+			s.cfgMu.RLock()
+			defer s.cfgMu.RUnlock()
+			return s.cfg
+		})
+		quota.Default().Start(ctx)
+		log.Infof("quota tracker started (interval=%s)", quota.DefaultInterval)
 	}
 
 	if !homeEnabled {

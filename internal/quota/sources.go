@@ -1,0 +1,271 @@
+package quota
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+)
+
+const maxQuotaBody = 4 << 20
+
+// Client makes credentialed upstream calls. *coreauth.Manager implements it.
+type Client interface {
+	NewHttpRequest(ctx context.Context, auth *coreauth.Auth, method, targetURL string, body []byte, headers http.Header) (*http.Request, error)
+	HttpRequest(ctx context.Context, auth *coreauth.Auth, req *http.Request) (*http.Response, error)
+}
+
+// Source reads one provider's quota state into the shared model. Adding a
+// provider to quota-aware routing means adding a Source; nothing else in the
+// routing or reporting code is provider-specific.
+type Source interface {
+	Provider() string
+	Fetch(ctx context.Context, client Client, auth *coreauth.Auth, cfg *config.Config) (windows []Window, resets []BankedReset, plan string, err error)
+}
+
+func fetchJSON(ctx context.Context, client Client, auth *coreauth.Auth, method, targetURL string, body []byte, headers http.Header) ([]byte, error) {
+	req, errNew := client.NewHttpRequest(ctx, auth, method, targetURL, body, headers)
+	if errNew != nil {
+		return nil, errNew
+	}
+	resp, errDo := client.HttpRequest(ctx, auth, req)
+	if errDo != nil {
+		return nil, errDo
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, errRead := io.ReadAll(io.LimitReader(resp.Body, maxQuotaBody))
+	if errRead != nil {
+		return nil, errRead
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return data, nil
+}
+
+// ClaudeSource reads Claude subscription limits and banked resets.
+type ClaudeSource struct {
+	// BaseURL overrides the Anthropic API origin (tests).
+	BaseURL string
+}
+
+// Provider implements Source.
+func (ClaudeSource) Provider() string { return "claude" }
+
+// Claude names the windows a banked reset clears with these keys; using them
+// as window IDs keeps the two sides joined without a translation table.
+const (
+	claudeWindowSession = "five_hour"
+	claudeWindowWeekly  = "seven_day"
+	claudeWindowScoped  = "seven_day_overage_included"
+)
+
+// Fetch implements Source. Banked resets are only returned when the request
+// asks for them and identifies itself as Claude Code.
+func (s ClaudeSource) Fetch(ctx context.Context, client Client, auth *coreauth.Auth, cfg *config.Config) ([]Window, []BankedReset, string, error) {
+	base := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
+	if base == "" {
+		base = "https://api.anthropic.com"
+	}
+	headers := http.Header{}
+	headers.Set("anthropic-beta", "oauth-2025-04-20")
+	headers.Set("User-Agent", "claude-cli/"+helps.DefaultClaudeVersion(cfg)+" (external, cli)")
+	data, errFetch := fetchJSON(ctx, client, auth, http.MethodGet, base+"/api/oauth/usage?cedar_ember=1&skip_spend=1", nil, headers)
+	if errFetch != nil {
+		return nil, nil, "", errFetch
+	}
+	windows, resets, plan := parseClaudeUsage(data)
+	return windows, resets, plan, nil
+}
+
+func parseClaudeUsage(data []byte) ([]Window, []BankedReset, string) {
+	doc := ojson.NewDoc(data)
+	var windows []Window
+	scoped := 0
+	doc.Get("limits").ForEach(func(_, limit ojson.Result) bool {
+		w := Window{UsedPercent: clampPercent(limit.Get("percent").Float()), ResetsAt: parseTime(limit.Get("resets_at").String())}
+		if precise := limit.Get("percent_precise"); precise.Exists() {
+			w.UsedPercent = clampPercent(precise.Float())
+		}
+		switch limit.Get("kind").String() {
+		case "session":
+			w.ID, w.Kind, w.Label = claudeWindowSession, KindSession, "5-hour limit"
+		case "weekly_all":
+			w.ID, w.Kind, w.Label = claudeWindowWeekly, KindWeekly, "Weekly limit"
+		case "weekly_scoped":
+			name := strings.TrimSpace(limit.Get("scope.model.display_name").String())
+			if name == "" {
+				return true
+			}
+			w.ID, w.Kind, w.Label = claudeWindowScoped, KindWeekly, "Weekly "+name+" limit"
+			if scoped > 0 {
+				w.ID = claudeWindowScoped + ":" + strings.ToLower(name)
+			}
+			scoped++
+			w.Models = []string{strings.ToLower(name)}
+		default:
+			return true
+		}
+		windows = append(windows, w)
+		return true
+	})
+	if len(windows) == 0 {
+		// Older payloads only carry the two top-level objects.
+		for _, legacy := range []struct{ path, id, kind, label string }{
+			{"five_hour", claudeWindowSession, KindSession, "5-hour limit"},
+			{"seven_day", claudeWindowWeekly, KindWeekly, "Weekly limit"},
+		} {
+			node := doc.Get(legacy.path)
+			if !node.IsObject() {
+				continue
+			}
+			windows = append(windows, Window{ID: legacy.id, Kind: legacy.kind, Label: legacy.label, UsedPercent: clampPercent(node.Get("utilization").Float()), ResetsAt: parseTime(node.Get("resets_at").String())})
+		}
+	}
+
+	var resets []BankedReset
+	program := doc.Get("cedar_ember")
+	if program.Get("eligible").Bool() {
+		program.Get("grants").ForEach(func(_, grant ojson.Result) bool {
+			reset := BankedReset{
+				ID:                grant.Get("id").String(),
+				Label:             grant.Get("label").String(),
+				Count:             int(grant.Get("resets_left").Int()),
+				ExpiresAt:         parseTime(grant.Get("ends_at").String()),
+				Usable:            grant.Get("usable_now").Bool() && !grant.Get("paused").Bool(),
+				RequiresLimit:     grant.Get("use_requires_limit").Bool(),
+				UnavailableReason: grant.Get("unavailable_reason").String(),
+			}
+			grant.Get("clears").ForEach(func(_, key ojson.Result) bool {
+				if id := strings.TrimSpace(key.String()); id != "" {
+					reset.Clears = append(reset.Clears, id)
+				}
+				return true
+			})
+			if reset.ID != "" {
+				resets = append(resets, reset)
+			}
+			return true
+		})
+	}
+	return windows, resets, strings.TrimSpace(program.Get("event_props.tier").String())
+}
+
+// AntigravitySource reads Antigravity limits and banked resets from the
+// Cloud Code endpoint the agent's own traffic is billed against.
+type AntigravitySource struct {
+	// BaseURL overrides the Cloud Code origin (tests).
+	BaseURL string
+}
+
+// Provider implements Source.
+func (AntigravitySource) Provider() string { return "antigravity" }
+
+// Fetch implements Source.
+func (s AntigravitySource) Fetch(ctx context.Context, client Client, auth *coreauth.Auth, _ *config.Config) ([]Window, []BankedReset, string, error) {
+	base := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
+	if base == "" {
+		base = "https://daily-cloudcode-pa.googleapis.com"
+	}
+	project := ""
+	if auth != nil && auth.Metadata != nil {
+		if pid, ok := auth.Metadata["project_id"].(string); ok {
+			project = antigravity.NormalizeQuotaProjectID(pid)
+		}
+	}
+	if project == "" {
+		return nil, nil, "", fmt.Errorf("credential has no project id yet")
+	}
+	body := ojson.NewDocString("{}")
+	if errSet := body.Set("project", project); errSet != nil {
+		return nil, nil, "", errSet
+	}
+	headers := http.Header{}
+	headers.Set("Content-Type", "application/json")
+	data, errFetch := fetchJSON(ctx, client, auth, http.MethodPost, base+"/v1internal:retrieveUserQuotaSummary", body.Bytes(), headers)
+	if errFetch != nil {
+		return nil, nil, "", errFetch
+	}
+	windows, resets := parseAntigravityQuota(data)
+	return windows, resets, "", nil
+}
+
+func parseAntigravityQuota(data []byte) ([]Window, []BankedReset) {
+	root := ojson.NewDoc(data).Get("@this")
+	if nested := root.Get("quotaSummary"); nested.IsObject() {
+		root = nested
+	}
+	var windows []Window
+	root.Get("groups").ForEach(func(_, group ojson.Result) bool {
+		groupName := strings.TrimSpace(group.Get("displayName").String())
+		group.Get("buckets").ForEach(func(_, bucket ojson.Result) bool {
+			id := strings.TrimSpace(bucket.Get("bucketId").String())
+			if id == "" {
+				return true
+			}
+			w := Window{ID: id, Kind: KindWeekly, ResetsAt: parseTime(bucket.Get("resetTime").String())}
+			if strings.EqualFold(bucket.Get("window").String(), "5h") {
+				w.Kind = KindSession
+			}
+			w.Label = strings.TrimSpace(groupName + ": " + bucket.Get("window").String())
+			if remaining := bucket.Get("remainingFraction"); remaining.Exists() {
+				w.UsedPercent = clampPercent((1 - remaining.Float()) * 100)
+			}
+			// Third-party models share one group; everything else is Gemini's.
+			if strings.HasPrefix(id, "3p") {
+				w.Models = []string{"claude", "gpt"}
+			} else {
+				w.ExceptModels = []string{"claude", "gpt"}
+			}
+			windows = append(windows, w)
+			return true
+		})
+		return true
+	})
+
+	var resets []BankedReset
+	list := root.Get("bankedResets")
+	if !list.Exists() {
+		list = root.Get("banked_resets")
+	}
+	list.ForEach(func(_, item ojson.Result) bool {
+		first := func(paths ...string) ojson.Result {
+			for _, path := range paths {
+				if value := item.Get(path); value.Exists() {
+					return value
+				}
+			}
+			return ojson.Result{}
+		}
+		reset := BankedReset{
+			ID:                first("resetId", "reset_id").String(),
+			Label:             first("displayLabel", "display_label").String(),
+			Count:             int(first("remainingCount", "remaining_count").Int()),
+			ExpiresAt:         parseTime(first("expireTime", "expire_time").String()),
+			UnavailableReason: first("ineligibleReason", "ineligible_reason").String(),
+		}
+		reset.Usable = first("claimable").Bool()
+		reset.RequiresLimit = strings.Contains(strings.ToUpper(reset.UnavailableReason), "USAGE_BELOW_THRESHOLD")
+		first("bucketIds", "bucket_ids").ForEach(func(_, id ojson.Result) bool {
+			if value := strings.TrimSpace(id.String()); value != "" {
+				reset.Clears = append(reset.Clears, value)
+			}
+			return true
+		})
+		if reset.ID != "" {
+			if reset.Count == 0 && reset.Usable {
+				reset.Count = 1
+			}
+			resets = append(resets, reset)
+		}
+		return true
+	})
+	return windows, resets
+}

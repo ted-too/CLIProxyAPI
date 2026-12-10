@@ -1,0 +1,328 @@
+package quota
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	log "github.com/sirupsen/logrus"
+)
+
+const (
+	// DefaultInterval is how often each credential's quota is re-read.
+	DefaultInterval = 5 * time.Minute
+	// staleAfter is how long a snapshot may guide routing without a refresh.
+	staleAfter = 3 * DefaultInterval
+	// startupWait bounds how long Start waits for the first refresh.
+	startupWait = 8 * time.Second
+	// nearLimitPercent is where a session window stops taking new sessions
+	// while another credential has room, so a conversation does not start on
+	// an account that is about to run out.
+	nearLimitPercent = 95.0
+)
+
+// Credentials is the part of the auth manager the tracker needs.
+type Credentials interface {
+	Client
+	List() []*coreauth.Auth
+}
+
+// Tracker polls quota sources and answers routing and reporting questions.
+type Tracker struct {
+	mu        sync.RWMutex
+	snapshots map[string]Snapshot
+	sources   map[string]Source
+	inflight  map[string]bool
+	creds     Credentials
+	cfg       func() *config.Config
+	now       func() time.Time
+	startOnce sync.Once
+}
+
+// NewTracker builds a tracker with the given sources.
+func NewTracker(sources ...Source) *Tracker {
+	t := &Tracker{
+		snapshots: make(map[string]Snapshot),
+		sources:   make(map[string]Source),
+		inflight:  make(map[string]bool),
+		now:       time.Now,
+	}
+	for _, source := range sources {
+		if source != nil {
+			t.sources[strings.ToLower(source.Provider())] = source
+		}
+	}
+	return t
+}
+
+var defaultTracker = NewTracker(ClaudeSource{}, AntigravitySource{})
+
+// Default returns the process-wide tracker.
+func Default() *Tracker { return defaultTracker }
+
+// Bind attaches the credential store and config accessor.
+func (t *Tracker) Bind(creds Credentials, cfg func() *config.Config) {
+	t.mu.Lock()
+	t.creds, t.cfg = creds, cfg
+	t.mu.Unlock()
+}
+
+// Start refreshes every credential now and then on DefaultInterval until ctx
+// ends. It returns once the first refresh has finished or startupWait has
+// passed, whichever comes first, so the first sessions after a restart are
+// not bound to a credential before any quota data exists. The reads
+// themselves are never cut short. Calling it more than once is safe.
+func (t *Tracker) Start(ctx context.Context) {
+	t.startOnce.Do(func() {
+		first := make(chan struct{})
+		go func() {
+			ticker := time.NewTicker(DefaultInterval)
+			defer ticker.Stop()
+			t.RefreshAll(ctx, true)
+			close(first)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+				t.RefreshAll(ctx, false)
+			}
+		}()
+		wait := time.NewTimer(startupWait)
+		defer wait.Stop()
+		select {
+		case <-first:
+		case <-wait.C:
+			log.Warnf("quota: first refresh still running after %s; routing starts without quota data", startupWait)
+		case <-ctx.Done():
+		}
+	})
+}
+
+// RefreshAll re-reads every supported credential. With wait it returns once
+// the reads finish; otherwise they continue in the background.
+func (t *Tracker) RefreshAll(ctx context.Context, wait bool) {
+	t.mu.RLock()
+	creds := t.creds
+	t.mu.RUnlock()
+	if creds == nil {
+		return
+	}
+	live := make(map[string]struct{})
+	var wg sync.WaitGroup
+	for _, auth := range creds.List() {
+		if auth == nil || auth.Disabled || auth.Status == coreauth.StatusDisabled {
+			continue
+		}
+		source, ok := t.sources[providerKey(auth)]
+		if !ok {
+			continue
+		}
+		live[auth.ID] = struct{}{}
+		if !t.begin(auth.ID) {
+			continue
+		}
+		wg.Add(1)
+		go func(auth *coreauth.Auth, source Source) {
+			defer wg.Done()
+			defer t.end(auth.ID)
+			t.refresh(ctx, creds, source, auth)
+		}(auth, source)
+	}
+	t.mu.Lock()
+	for id := range t.snapshots {
+		if _, ok := live[id]; !ok {
+			delete(t.snapshots, id)
+		}
+	}
+	t.mu.Unlock()
+	if wait {
+		wg.Wait()
+	}
+}
+
+func (t *Tracker) begin(authID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.inflight[authID] {
+		return false
+	}
+	t.inflight[authID] = true
+	return true
+}
+
+func (t *Tracker) end(authID string) {
+	t.mu.Lock()
+	delete(t.inflight, authID)
+	t.mu.Unlock()
+}
+
+func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source, auth *coreauth.Auth) {
+	var cfg *config.Config
+	t.mu.RLock()
+	if t.cfg != nil {
+		cfg = t.cfg()
+	}
+	t.mu.RUnlock()
+
+	windows, resets, plan, errFetch := source.Fetch(ctx, creds, auth, cfg)
+	now := t.now().UTC()
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	snapshot := t.snapshots[auth.ID]
+	snapshot.AuthID = auth.ID
+	snapshot.AuthIndex = auth.EnsureIndex()
+	snapshot.Provider = providerKey(auth)
+	snapshot.Label = accountLabel(auth)
+	if errFetch != nil {
+		// Keep the last good data; staleness is judged from CheckedAt.
+		snapshot.Error = errFetch.Error()
+		t.snapshots[auth.ID] = snapshot
+		if ctx.Err() == nil {
+			log.Warnf("quota: refresh failed auth=%s provider=%s: %v", snapshot.AuthIndex, snapshot.Provider, errFetch)
+		}
+		return
+	}
+	snapshot.Error = ""
+	snapshot.CheckedAt = now
+	snapshot.Plan = plan
+	snapshot.Windows = windows
+	snapshot.BankedResets = resets
+	if snapshot.Windows == nil {
+		snapshot.Windows = []Window{}
+	}
+	if snapshot.BankedResets == nil {
+		snapshot.BankedResets = []BankedReset{}
+	}
+	t.snapshots[auth.ID] = snapshot
+}
+
+// Put stores a snapshot directly (tests and custom feeders).
+func (t *Tracker) Put(snapshot Snapshot) {
+	t.mu.Lock()
+	t.snapshots[snapshot.AuthID] = snapshot
+	t.mu.Unlock()
+}
+
+// Snapshots returns every snapshot ordered by provider, then label.
+func (t *Tracker) Snapshots() []Snapshot {
+	t.mu.RLock()
+	out := make([]Snapshot, 0, len(t.snapshots))
+	for _, snapshot := range t.snapshots {
+		out = append(out, snapshot)
+	}
+	t.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Provider != out[j].Provider {
+			return out[i].Provider < out[j].Provider
+		}
+		if out[i].Label != out[j].Label {
+			return out[i].Label < out[j].Label
+		}
+		return out[i].AuthID < out[j].AuthID
+	})
+	return out
+}
+
+// ResetOutlook implements coreauth.ResetOutlookSource.
+func (t *Tracker) ResetOutlook(auth *coreauth.Auth, model string, now time.Time) coreauth.ResetOutlook {
+	if t == nil || auth == nil {
+		return coreauth.ResetOutlook{Basis: coreauth.ResetBasisUnknown}
+	}
+	t.mu.RLock()
+	snapshot, ok := t.snapshots[auth.ID]
+	t.mu.RUnlock()
+	if !ok {
+		return coreauth.ResetOutlook{Basis: coreauth.ResetBasisUnknown}
+	}
+	return outlookFor(snapshot, model, now)
+}
+
+// outlookFor is the whole routing rule: the earliest moment unused quota for
+// the model would be lost, whether to a window reset or to a banked reset
+// expiring unredeemed.
+func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOutlook {
+	if snapshot.CheckedAt.IsZero() || now.Sub(snapshot.CheckedAt) > staleAfter {
+		return coreauth.ResetOutlook{Basis: coreauth.ResetBasisUnknown}
+	}
+	relevant := make(map[string]struct{})
+	out := coreauth.ResetOutlook{Known: true, Basis: coreauth.ResetBasisNoDeadline}
+	// consider keeps the two earliest distinct deadlines.
+	consider := func(at time.Time, basis, id string) {
+		switch {
+		case out.Deadline.IsZero() || at.Before(out.Deadline):
+			if !out.Deadline.IsZero() {
+				out.Secondary = out.Deadline
+			}
+			out.Deadline, out.Basis, out.BasisID = at, basis, id
+		case at.After(out.Deadline) && (out.Secondary.IsZero() || at.Before(out.Secondary)):
+			out.Secondary = at
+		}
+	}
+	for _, w := range snapshot.Windows {
+		if !w.AppliesTo(model) {
+			continue
+		}
+		relevant[w.ID] = struct{}{}
+		pending := w.ResetsAt == nil || w.ResetsAt.After(now)
+		if !pending {
+			// The window rolled over since the last read; its numbers are void.
+			continue
+		}
+		if w.UsedPercent >= 100 {
+			return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisExhausted, BasisID: w.ID}
+		}
+		if w.Kind == KindSession {
+			if w.UsedPercent >= nearLimitPercent {
+				return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisNearLimit, BasisID: w.ID}
+			}
+			// A session window refills on its own within hours; nothing is lost.
+			continue
+		}
+		if w.ResetsAt != nil {
+			consider(w.ResetsAt.Truncate(time.Second), coreauth.ResetBasisWindowReset, w.ID)
+		}
+	}
+	for _, reset := range snapshot.BankedResets {
+		if reset.Count <= 0 || reset.ExpiresAt == nil || !reset.ExpiresAt.After(now) || !(reset.Usable || reset.RequiresLimit) {
+			continue
+		}
+		clearsRelevant := false
+		for _, id := range reset.Clears {
+			if _, ok := relevant[id]; ok {
+				clearsRelevant = true
+				break
+			}
+		}
+		if clearsRelevant {
+			consider(reset.ExpiresAt.Truncate(time.Second), coreauth.ResetBasisBankedExpiry, reset.ID)
+		}
+	}
+	return out
+}
+
+func providerKey(auth *coreauth.Auth) string {
+	if auth == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(auth.Provider))
+}
+
+func accountLabel(auth *coreauth.Auth) string {
+	if auth == nil {
+		return ""
+	}
+	if _, value := auth.AccountInfo(); strings.TrimSpace(value) != "" {
+		return strings.TrimSpace(value)
+	}
+	if label := strings.TrimSpace(auth.Label); label != "" {
+		return label
+	}
+	return auth.ID
+}
