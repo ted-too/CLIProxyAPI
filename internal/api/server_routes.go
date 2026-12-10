@@ -159,7 +159,7 @@ func (s *Server) setupRoutes() {
 
 	// Antigravity agent native pass-through (homelab fork). The client is pointed
 	// here with CLOUD_CODE_URL=https://<hub>/ag/<api-key>.
-	agNative := antigravitynative.NewHandler(s.handlers.AuthManager)
+	agNative := antigravitynative.NewHandler(s.handlers, func() *config.Config { return s.cfg })
 	s.engine.Any("/ag/:key/*rest", antigravitynative.KeyFromPath, AuthMiddleware(s.accessManager), agNative.Handle)
 
 	// Root endpoint

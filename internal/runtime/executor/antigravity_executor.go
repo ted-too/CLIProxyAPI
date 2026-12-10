@@ -630,6 +630,13 @@ func antigravitySignatureOwnershipScope(auth *cliproxyauth.Auth) string {
 	return antigravitySignatureCacheScope(auth)
 }
 
+// SignatureOwnershipScope returns the thought-signature ownership scope for auth.
+// Native pass-through handlers use it to record and check signature ownership
+// with the same scope the executor uses.
+func (e *AntigravityExecutor) SignatureOwnershipScope(auth *cliproxyauth.Auth) string {
+	return antigravitySignatureOwnershipScope(auth)
+}
+
 func recordAntigravityResponseThoughtSignatures(ctx context.Context, auth *cliproxyauth.Auth, payload []byte) {
 	helps.RecordAntigravityResponseThoughtSignaturesForScope(ctx, antigravitySignatureOwnershipScope(auth), payload)
 }
