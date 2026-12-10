@@ -17,8 +17,8 @@ const (
 	// credential's quota. Reads are demand-driven: nothing is fetched while
 	// the proxy is idle.
 	DefaultInterval = 5 * time.Minute
-	// staleAfter is how long usage percentages are trusted. Older data no
-	// longer marks a credential exhausted or near its limit.
+	// staleAfter is how long usage percentages are trusted for a window with
+	// no reset time. A window that has one is bounded by it instead.
 	staleAfter = 3 * DefaultInterval
 	// maxDeadlineAge is how long reset times and banked-reset expiries keep
 	// guiding routing. They are absolute timestamps, so they stay valid long
@@ -352,35 +352,45 @@ func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOu
 			out.Secondary = at
 		}
 	}
+	nearLimit := ""
 	for _, w := range snapshot.Windows {
 		if !w.AppliesTo(model) {
 			continue
 		}
 		relevant[w.ID] = struct{}{}
-		pending := w.ResetsAt == nil || w.ResetsAt.After(now)
-		if !pending {
+		if w.ResetsAt != nil && !w.ResetsAt.After(now) {
 			// The window rolled over since the last read; its numbers are void.
 			continue
 		}
-		if usageFresh && w.UsedPercent >= 100 {
-			return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisExhausted, BasisID: w.ID}
-		}
-		if w.Kind == KindSession {
+		// Usage only grows inside a window, so one seen full or inside its
+		// reserve stays that way until it resets, however old the reading.
+		// Without a reset time nothing bounds the claim, so it must be fresh.
+		if usageFresh || w.ResetsAt != nil {
+			if w.UsedPercent >= 100 {
+				return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisExhausted, BasisID: w.ID}
+			}
 			// The reserve follows the window's measured pace, so an account
 			// that fills fast (a small plan) stops taking new sessions earlier.
+			// It applies to every kind of window: whichever limit is closest
+			// to running out is the one that would cut a new session short.
 			reserve := w.ReservePercent
-			if reserve < minReservePercent {
-				reserve = minReservePercent
+			if floor := reserveFloor(w.Kind); reserve < floor {
+				reserve = floor
 			}
-			if usageFresh && w.UsedPercent >= 100-reserve {
-				return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisNearLimit, BasisID: w.ID}
+			if nearLimit == "" && w.UsedPercent >= 100-reserve {
+				nearLimit = w.ID
 			}
+		}
+		if w.Kind == KindSession {
 			// A session window refills on its own within hours; nothing is lost.
 			continue
 		}
 		if w.ResetsAt != nil {
 			consider(w.ResetsAt.Truncate(time.Second), coreauth.ResetBasisWindowReset, w.ID)
 		}
+	}
+	if nearLimit != "" {
+		return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisNearLimit, BasisID: nearLimit}
 	}
 	for _, reset := range snapshot.BankedResets {
 		if reset.Count <= 0 || reset.ExpiresAt == nil || !reset.ExpiresAt.After(now) || !(reset.Usable || reset.RequiresLimit) {

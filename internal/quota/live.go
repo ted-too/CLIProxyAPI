@@ -11,29 +11,38 @@ const (
 	// liveReadInterval replaces DefaultInterval while a provider is reporting
 	// usage on ordinary responses: only banked resets still need a full read.
 	liveReadInterval = 30 * time.Minute
-	// reserveMinutes is how much work, at the account's recent pace, a session
-	// window must still have room for before it takes a new session.
+	// reserveMinutes is how much work, at the account's recent pace, a window
+	// must still have room for before the account takes a new session.
 	reserveMinutes = 20.0
-	// minReservePercent and maxReservePercent bound the reserve.
+	// minReservePercent and maxReservePercent bound a session window's reserve.
 	minReservePercent = 5.0
 	maxReservePercent = 50.0
+	// A long window holds far more work per percent, so its bounds are tighter.
+	minLongReservePercent = 2.0
+	maxLongReservePercent = 10.0
 	// burnHalfLife is how quickly a measured pace fades once the account idles.
 	burnHalfLife = 6 * time.Hour
 	// minSampleGap is the shortest span a pace is measured over.
 	minSampleGap = time.Minute
 )
 
-// burnState measures how fast one session window fills. The pace stands in
-// for plan size: the same work fills a small plan's window faster, so its
-// reserve grows without the proxy knowing what the plan is called.
+// burnState measures how fast one window fills. The pace stands in for plan
+// size: the same work fills a small plan's window faster, so its reserve
+// grows without the proxy knowing what the plan is called.
 type burnState struct {
 	at       time.Time
 	used     float64
 	resetsAt time.Time
-	rate     float64
-	rateAt   time.Time
+	// edge is true once at/used mark a moment the reading rose.
+	edge   bool
+	rate   float64
+	rateAt time.Time
 }
 
+// observe feeds one usage reading. A pace is only measured between two
+// rises: providers may report whole percents, so a reading says "at least
+// this much", and the first rise marks where a step began. Measuring from an
+// arbitrary earlier sample would turn every step into a burst.
 func (b *burnState) observe(at time.Time, used float64, resetsAt *time.Time) {
 	period := time.Time{}
 	if resetsAt != nil {
@@ -42,19 +51,21 @@ func (b *burnState) observe(at time.Time, used float64, resetsAt *time.Time) {
 	if b.at.IsZero() || !period.Equal(b.resetsAt) || used < b.used {
 		// First sample, or the window rolled over: restart the measurement
 		// but keep the learned pace.
-		b.at, b.used, b.resetsAt = at, used, period
+		b.at, b.used, b.resetsAt, b.edge = at, used, period, false
 		return
 	}
 	gap := at.Sub(b.at)
-	if gap < minSampleGap {
+	if used == b.used || gap < minSampleGap {
 		return
 	}
-	pace := (used - b.used) / gap.Minutes()
-	if current := b.paceAt(at); pace < current {
-		pace = current
+	if b.edge {
+		pace := (used - b.used) / gap.Minutes()
+		if current := b.paceAt(at); pace < current {
+			pace = current
+		}
+		b.rate, b.rateAt = pace, at
 	}
-	b.rate, b.rateAt = pace, at
-	b.at, b.used = at, used
+	b.at, b.used, b.edge = at, used, true
 }
 
 func (b *burnState) paceAt(now time.Time) float64 {
@@ -68,13 +79,25 @@ func (b *burnState) paceAt(now time.Time) float64 {
 	return b.rate * math.Pow(0.5, float64(elapsed)/float64(burnHalfLife))
 }
 
-func reserveFor(pace float64) float64 {
-	return math.Min(maxReservePercent, math.Max(minReservePercent, pace*reserveMinutes))
+// reserveFloor is the smallest reserve a window of the given kind keeps.
+func reserveFloor(kind string) float64 {
+	if kind == KindSession {
+		return minReservePercent
+	}
+	return minLongReservePercent
+}
+
+func reserveFor(kind string, pace float64) float64 {
+	ceiling := maxLongReservePercent
+	if kind == KindSession {
+		ceiling = maxReservePercent
+	}
+	return math.Min(ceiling, math.Max(reserveFloor(kind), pace*reserveMinutes))
 }
 
 // view returns the credential's snapshot as routing and reports should see
 // it: usage overlaid with the provider's latest live report when there is
-// one, and each session window annotated with its measured pace and reserve.
+// one, and each window annotated with its measured pace and reserve.
 func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snapshot, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -94,9 +117,6 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 	copy(windows, snapshot.Windows)
 	for i := range windows {
 		w := &windows[i]
-		if w.Kind != KindSession {
-			continue
-		}
 		key := authID + "|" + w.ID
 		state := t.burn[key]
 		if state == nil {
@@ -106,8 +126,8 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 		if !snapshot.UsageAt.IsZero() {
 			state.observe(snapshot.UsageAt, w.UsedPercent, w.ResetsAt)
 		}
-		w.BurnPercentPerMinute = math.Round(state.paceAt(now)*1000) / 1000
-		w.ReservePercent = math.Round(reserveFor(state.paceAt(now))*10) / 10
+		w.BurnPercentPerMinute = math.Round(state.paceAt(now)*10000) / 10000
+		w.ReservePercent = math.Round(reserveFor(w.Kind, state.paceAt(now))*10) / 10
 	}
 	snapshot.Windows = windows
 	return snapshot, true

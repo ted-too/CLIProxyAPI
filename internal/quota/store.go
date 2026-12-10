@@ -19,6 +19,7 @@ type persistedBurn struct {
 	At       time.Time `json:"at"`
 	Used     float64   `json:"used"`
 	ResetsAt time.Time `json:"resets_at"`
+	Edge     bool      `json:"edge,omitempty"`
 	Rate     float64   `json:"rate"`
 	RateAt   time.Time `json:"rate_at"`
 }
@@ -41,7 +42,7 @@ func (t *Tracker) persistLocked(authID string) (persistedAuth, bool) {
 	prefix := authID + "|"
 	for key, state := range t.burn {
 		if strings.HasPrefix(key, prefix) && state != nil {
-			out.Burn[strings.TrimPrefix(key, prefix)] = persistedBurn{At: state.at, Used: state.used, ResetsAt: state.resetsAt, Rate: state.rate, RateAt: state.rateAt}
+			out.Burn[strings.TrimPrefix(key, prefix)] = persistedBurn{At: state.at, Used: state.used, ResetsAt: state.resetsAt, Edge: state.edge, Rate: state.rate, RateAt: state.rateAt}
 		}
 	}
 	return out, true
@@ -108,7 +109,7 @@ func (t *Tracker) restore(ctx context.Context, auths []*coreauth.Auth) {
 			}
 			t.attempted[auth.ID] = attempted
 			for windowID, burn := range state.Burn {
-				t.burn[auth.ID+"|"+windowID] = &burnState{at: burn.At, used: burn.Used, resetsAt: burn.ResetsAt, rate: burn.Rate, rateAt: burn.RateAt}
+				t.burn[auth.ID+"|"+windowID] = &burnState{at: burn.At, used: burn.Used, resetsAt: burn.ResetsAt, edge: burn.Edge, rate: burn.Rate, rateAt: burn.RateAt}
 			}
 		}
 		t.mu.Unlock()

@@ -33,12 +33,12 @@ type Window struct {
 	UsedPercent float64 `json:"used_percent"`
 	// ResetsAt is nil while the window has not started.
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
-	// BurnPercentPerMinute is how fast this session window has recently been
-	// filling. It is measured, not looked up from a plan name, so a smaller
-	// plan shows a higher rate for the same work on any provider.
+	// BurnPercentPerMinute is how fast this window has recently been filling.
+	// It is measured, not looked up from a plan name, so a smaller plan shows
+	// a higher rate for the same work on any provider.
 	BurnPercentPerMinute float64 `json:"burn_percent_per_minute,omitempty"`
-	// ReservePercent is the share of a session window kept free: new sessions
-	// avoid the account once less than this is left.
+	// ReservePercent is the share of the window kept free: new sessions avoid
+	// the account once less than this is left.
 	ReservePercent float64 `json:"reserve_percent,omitempty"`
 }
 

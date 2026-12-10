@@ -211,7 +211,11 @@ func (h *Handler) generate(c *gin.Context, ctx context.Context, target string, h
 		Query:           c.Request.URL.Query(),
 		OriginalRequest: body,
 		SourceFormat:    sdktranslator.FormatAntigravity,
-		Metadata:        map[string]any{coreexecutor.RequestPathMetadataKey: c.FullPath()},
+		Metadata: map[string]any{
+			coreexecutor.RequestPathMetadataKey: c.FullPath(),
+			// Quota-aware routing reads this when the model is not registered.
+			coreexecutor.RequestedModelMetadataKey: info.model,
+		},
 	}
 	// Models the registry does not list are scheduled by provider only.
 	routeModel := info.model

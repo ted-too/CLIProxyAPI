@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -86,20 +87,23 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 		return nil, err
 	}
 	available = preferCodexWebsocketAuths(ctx, provider, available)
-	if previous := s.previousCredential(model, opts, available, now); previous != nil {
+	limited := outlookModel(model, opts)
+	if previous := s.previousCredential(limited, opts, available, now); previous != nil {
 		return previous, nil
 	}
 	if s == nil || s.Source == nil || len(available) == 1 {
 		return s.rotateAmong(ctx, provider, model, opts, available)
 	}
 
-	var dated, undated, blocked []*Auth
+	var dated, undated, nearLimit, exhausted []*Auth
 	deadlines := make(map[string]ResetOutlook, len(available))
 	for _, candidate := range available {
-		outlook := s.Source.ResetOutlook(candidate, model, now)
+		outlook := s.Source.ResetOutlook(candidate, limited, now)
 		switch {
+		case outlook.Known && outlook.Blocked && outlook.Basis == ResetBasisNearLimit:
+			nearLimit = append(nearLimit, candidate)
 		case outlook.Known && outlook.Blocked:
-			blocked = append(blocked, candidate)
+			exhausted = append(exhausted, candidate)
 		case outlook.Known && !outlook.Deadline.IsZero():
 			deadlines[candidate.ID] = outlook
 			dated = append(dated, candidate)
@@ -120,7 +124,23 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 	if len(undated) > 0 {
 		return s.rotateAmong(ctx, provider, model, opts, undated)
 	}
-	return s.rotateAmong(ctx, provider, model, opts, blocked)
+	// Nothing has comfortable room: an account with a little left beats one
+	// with none.
+	if len(nearLimit) > 0 {
+		return s.rotateAmong(ctx, provider, model, opts, nearLimit)
+	}
+	return s.rotateAmong(ctx, provider, model, opts, exhausted)
+}
+
+// outlookModel is the model whose limits decide the pick. A request routed
+// by provider only still names the model the client asked for, and limits
+// can differ per model family on one account.
+func outlookModel(model string, opts cliproxyexecutor.Options) string {
+	if model = strings.TrimSpace(model); model != "" {
+		return model
+	}
+	requested, _ := opts.Metadata[cliproxyexecutor.RequestedModelMetadataKey].(string)
+	return strings.TrimSpace(requested)
 }
 
 // previousCredential returns the candidate that last served this request's

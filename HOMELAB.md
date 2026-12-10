@@ -55,10 +55,26 @@ usage is flowing), counting failed attempts. An idle proxy reads nothing.
 State is kept in the KV store for 24 hours, so a restart shortly after a read
 makes no upstream call.
 
-Nothing depends on plan names. A credential without a session window has no
-session rule. For one that has it, the share kept free before new sessions
-avoid it follows the window's measured fill rate: room for 20 minutes of work
-at the recent pace, between 5% and 50%.
+Nothing depends on plan names. Every window a credential reports is checked,
+so whichever limit is closest to running out decides, whether that is a
+5-hour window or a small weekly allowance that fills before the 5-hour one
+does. The share of a window kept free before new sessions avoid the
+credential follows that window's measured fill rate: room for 20 minutes of
+work at the recent pace, between 5% and 50% for a session window and between
+2% and 10% for a weekly one. The pace is measured between two rises in the
+reading, because some providers report whole percents.
+
+A window seen full or inside its reserve stays that way until its reset time,
+however old the reading: usage only grows inside a window. A full read
+(triggered by the next pick or report) corrects it after a banked reset is
+redeemed.
+
+Limits can differ per model family on one credential. Antigravity has one
+allowance for Gemini models and a separate one for Claude and GPT models;
+Claude has a separate weekly limit for Fable. Each window lists the models it
+covers, and every routing decision uses only the windows for the model being
+requested, so a credential out of Gemini quota still serves Claude requests
+and the other way round.
 
 ### `soonest-reset` routing strategy
 
@@ -71,8 +87,8 @@ routing:
 New sessions go to the credential whose unused quota would be lost soonest:
 the earliest weekly window reset for the requested model, or a banked reset
 expiring unredeemed if that comes first. Ties fall back to the next deadline.
-Exhausted credentials and those inside their session reserve go last.
-Credentials without fresh data are rotated evenly.
+Credentials without data are rotated evenly. Those inside a reserve come
+after everything with room, and exhausted ones last.
 
 It runs as the session-affinity fallback, so bound sessions keep their
 credential. After a restart, when bindings are gone, a session seen within
@@ -100,17 +116,17 @@ redeems a banked reset.
 
 ### `GET /v8/management/routing/quota`
 
-Query: `model` (rank for this model's limits), `refresh=true` (read every
-credential first).
+Query: `model` (return only the order this model gets), `refresh=true` (read
+every credential first).
 
 | Field | Meaning |
 |---|---|
 | `strategy` | Active routing strategy. |
 | `min_refresh_interval_seconds` | Shortest gap between two reads of one credential. |
 | `accounts[]` | `auth_index`, `provider`, `label`, `plan`, `checked_at` (last full read), `usage_at` (last usage figures), `error`. |
-| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `used_percent`, `resets_at`; session windows add `burn_percent_per_minute` and `reserve_percent`. |
+| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `used_percent`, `resets_at`, `burn_percent_per_minute` (measured, omitted while zero), `reserve_percent`. |
 | `accounts[].banked_resets[]` | `id`, `label`, `clears` (window IDs), `count`, `expires_at`, `usable`, `requires_limit`, `unavailable_reason`. |
-| `routing[]` | Per `provider`, `order[]` of `rank`, `auth_index`, `label`, `deadline`, `basis`, `basis_id`, `blocked`. |
+| `routing[]` | One entry per `provider` and model family: `models` (name fragments the order applies to; absent means every model no other entry of the provider names) and `order[]` of `rank`, `auth_index`, `label`, `deadline`, `basis`, `basis_id`, `blocked`. |
 | `recommendations[]` | One per banked reset: `action`, `reason`, `message`, `urgency`, `expires_at`, `redeem_by`, `refills[]`. |
 
 `basis` is one of `window_reset`, `banked_reset_expiry`, `no_deadline`,

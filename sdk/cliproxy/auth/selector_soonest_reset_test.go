@@ -222,3 +222,41 @@ func (p *probeHistory) LastCredential(sessionID string, _ time.Time) (string, bo
 	p.seen = sessionID
 	return "", false
 }
+
+type modelOutlooks map[string]map[string]ResetOutlook
+
+func (m modelOutlooks) ResetOutlook(auth *Auth, model string, _ time.Time) ResetOutlook {
+	return m[model][auth.ID]
+}
+
+func TestSoonestResetSelectorUsesRequestedModelWhenRoutedByProvider(t *testing.T) {
+	// The same accounts rank differently per model family.
+	source := modelOutlooks{
+		"":              {"a": dated(10 * time.Hour), "b": dated(90 * time.Hour)},
+		"claude-sonnet": {"a": {Known: true, Blocked: true, Basis: ResetBasisExhausted}, "b": dated(90 * time.Hour)},
+	}
+	selector := &SoonestResetSelector{Source: source}
+	auths := soonestTestAuths("a", "b")
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, auths); got != "a" {
+		t.Fatalf("no model pick = %q, want a", got)
+	}
+	requested := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.RequestedModelMetadataKey: "claude-sonnet"}}
+	if got := pickID(t, selector, requested, auths); got != "b" {
+		t.Fatalf("requested-model pick = %q, want b", got)
+	}
+}
+
+func TestSoonestResetSelectorPrefersNearLimitOverExhausted(t *testing.T) {
+	source := &fakeOutlooks{outlooks: map[string]ResetOutlook{
+		"a": {Known: true, Blocked: true, Basis: ResetBasisExhausted},
+		"b": {Known: true, Blocked: true, Basis: ResetBasisNearLimit},
+		"c": {Known: true, Blocked: true, Basis: ResetBasisExhausted},
+	}}
+	selector := &SoonestResetSelector{Source: source}
+	auths := soonestTestAuths("a", "b", "c")
+	for i := 0; i < 4; i++ {
+		if got := pickID(t, selector, cliproxyexecutor.Options{}, auths); got != "b" {
+			t.Fatalf("pick %d = %q, want b", i, got)
+		}
+	}
+}

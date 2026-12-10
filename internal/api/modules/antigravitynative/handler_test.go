@@ -467,3 +467,31 @@ func TestGenerationReachesStatisticsQueue(t *testing.T) {
 		t.Fatal("record marked failed")
 	}
 }
+
+// familyOutlooks blocks one credential for third-party models only.
+type familyOutlooks struct{ blockedForClaude string }
+
+func (f familyOutlooks) ResetOutlook(auth *coreauth.Auth, model string, _ time.Time) coreauth.ResetOutlook {
+	if strings.Contains(model, "claude") && auth.ID == f.blockedForClaude {
+		return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisExhausted}
+	}
+	return coreauth.ResetOutlook{Known: true, Basis: coreauth.ResetBasisNoDeadline}
+}
+
+func TestUnregisteredModelStillRoutesByItsOwnLimits(t *testing.T) {
+	f := newFixture(t)
+	f.manager.SetSelector(&coreauth.SoonestResetSelector{Source: familyOutlooks{blockedForClaude: "antigravity-a.json"}})
+	f.upstream.setRespond(func(upstreamCall) (int, string, string) { return 200, "text/event-stream", sseOK("") })
+
+	// The registry does not know this model, so it is scheduled by provider
+	// only; the limits consulted must still be the ones for the model asked for.
+	for i := 0; i < 4; i++ {
+		body := strings.Replace(chatBody("conv-family-"+string(rune('a'+i)), userTurn), testModel, "claude-not-registered", 1)
+		if w := f.do(http.MethodPost, "/ag/k/v1internal:streamGenerateContent?alt=sse", body); w.Code != 200 {
+			t.Fatalf("status %d body %q", w.Code, w.Body.String())
+		}
+		if got := f.upstream.last(t).token; got != tokenB {
+			t.Fatalf("request %d went to the account that is out of third-party quota", i)
+		}
+	}
+}

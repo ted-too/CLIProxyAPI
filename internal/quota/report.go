@@ -3,6 +3,7 @@ package quota
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -39,10 +40,15 @@ type RankedAccount struct {
 	Blocked bool   `json:"blocked"`
 }
 
-// ProviderRouting is the order new sessions would try a provider's accounts.
+// ProviderRouting is the order new sessions would try a provider's accounts
+// for one group of models. A provider whose limits differ per model family
+// (a separate allowance for some models) gets one entry per family.
 type ProviderRouting struct {
-	Provider string          `json:"provider"`
-	Order    []RankedAccount `json:"order"`
+	Provider string `json:"provider"`
+	// Models lists the model-name fragments this order applies to. Empty
+	// means every model no other entry of the provider names.
+	Models []string        `json:"models,omitempty"`
+	Order  []RankedAccount `json:"order"`
 }
 
 // Refill is what redeeming a banked reset would give back on one window.
@@ -84,8 +90,8 @@ type Report struct {
 	Recommendations           []Recommendation  `json:"recommendations"`
 }
 
-// Report builds the quota picture. model selects which limit windows the
-// routing order is computed for; empty means limits that cover every model.
+// Report builds the quota picture. With a model the routing order is the one
+// that model would get; without one there is an order per model family.
 func (t *Tracker) Report(model string, now time.Time) Report {
 	// Someone asking for the report is the other thing that asks for fresh
 	// data: accounts read more than DefaultInterval ago are re-read in the
@@ -111,6 +117,11 @@ func (t *Tracker) Report(model string, now time.Time) Report {
 	for _, provider := range providers {
 		group := byProvider[provider]
 		report.Routing = append(report.Routing, ProviderRouting{Provider: provider, Order: rank(group, model, now)})
+		if model == "" {
+			for _, family := range modelFamilies(group) {
+				report.Routing = append(report.Routing, ProviderRouting{Provider: provider, Models: family, Order: rank(group, family[0], now)})
+			}
+		}
 		for _, snapshot := range group {
 			for _, reset := range snapshot.BankedResets {
 				if reset.Count <= 0 {
@@ -137,8 +148,30 @@ func (t *Tracker) Report(model string, now time.Time) Report {
 	return report
 }
 
+// modelFamilies returns the distinct model scopes among a provider's limit
+// windows, in first-seen order. Any fragment of a scope selects its windows.
+func modelFamilies(group []Snapshot) [][]string {
+	var out [][]string
+	seen := make(map[string]struct{})
+	for _, snapshot := range group {
+		for _, w := range snapshot.Windows {
+			if len(w.Models) == 0 || w.Models[0] == "" {
+				continue
+			}
+			key := strings.Join(w.Models, "\x00")
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, append([]string(nil), w.Models...))
+		}
+	}
+	return out
+}
+
 // rank mirrors SoonestResetSelector: dated accounts by deadline, then
-// accounts with nothing at stake or no data, then blocked ones.
+// accounts with nothing at stake or no data, then those near a limit, then
+// exhausted ones.
 func rank(group []Snapshot, model string, now time.Time) []RankedAccount {
 	type entry struct {
 		account RankedAccount
@@ -150,8 +183,10 @@ func rank(group []Snapshot, model string, now time.Time) []RankedAccount {
 		outlook := outlookFor(snapshot, model, now)
 		e := entry{account: RankedAccount{AuthIndex: snapshot.AuthIndex, Label: snapshot.Label, Basis: outlook.Basis, BasisID: outlook.BasisID, Blocked: outlook.Blocked}, class: 1}
 		switch {
-		case outlook.Known && outlook.Blocked:
+		case outlook.Known && outlook.Blocked && outlook.Basis == coreauth.ResetBasisNearLimit:
 			e.class = 2
+		case outlook.Known && outlook.Blocked:
+			e.class = 3
 		case outlook.Known && !outlook.Deadline.IsZero():
 			e.class, e.outlook = 0, outlook
 			deadline := outlook.Deadline.UTC()

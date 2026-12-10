@@ -190,11 +190,28 @@ func TestOutlookBlockedStaleAndUnstarted(t *testing.T) {
 	if out := outlookFor(snapshot("a", []Window{session(100, "2026-12-10T13:00:00Z"), weekly(40, "2026-12-14T07:00:00Z")}), "m", testNow); out.Blocked {
 		t.Fatalf("rolled-over session %+v", out)
 	}
-	// Past staleAfter the usage numbers stop blocking, but the reset time still ranks.
-	stale := snapshot("a", []Window{session(99, "2026-12-10T17:00:00Z"), weekly(100, "2026-12-14T07:00:00Z")})
-	stale.CheckedAt = testNow.Add(-staleAfter - time.Minute)
-	if out := outlookFor(stale, "m", testNow); !out.Known || out.Blocked || !out.Deadline.Equal(*at("2026-12-14T07:00:00Z")) {
-		t.Fatalf("stale %+v", out)
+	// A full window stays full until it resets, however old the reading: an
+	// account idle for hours must not look usable again just because nobody
+	// has asked about it.
+	stale := snapshot("a", []Window{session(40, "2026-12-10T17:00:00Z"), weekly(100, "2026-12-14T07:00:00Z")})
+	stale.CheckedAt = testNow.Add(-6 * time.Hour)
+	stale.UsageAt = stale.CheckedAt
+	if out := outlookFor(stale, "m", testNow); !out.Blocked || out.Basis != coreauth.ResetBasisExhausted || out.BasisID != "seven_day" {
+		t.Fatalf("stale full window %+v", out)
+	}
+	// Once that reset time passes the old reading is void.
+	if out := outlookFor(stale, "m", at("2026-12-14T07:00:01Z").UTC()); out.Blocked {
+		t.Fatalf("full window after its reset %+v", out)
+	}
+	// With no reset time nothing bounds the claim, so only a fresh reading blocks.
+	unbounded := snapshot("a", []Window{{ID: "w", Kind: KindWeekly, UsedPercent: 100}})
+	if out := outlookFor(unbounded, "m", testNow); !out.Blocked {
+		t.Fatalf("fresh unbounded %+v", out)
+	}
+	unbounded.CheckedAt = testNow.Add(-staleAfter - time.Minute)
+	unbounded.UsageAt = unbounded.CheckedAt
+	if out := outlookFor(unbounded, "m", testNow); !out.Known || out.Blocked {
+		t.Fatalf("stale unbounded %+v", out)
 	}
 	stale.CheckedAt = testNow.Add(-maxDeadlineAge - time.Minute)
 	if out := outlookFor(stale, "m", testNow); out.Known {
@@ -252,6 +269,63 @@ func TestReportRanksAndRecommends(t *testing.T) {
 	// Inside the urgent window the same advice is flagged urgent.
 	if rec = findRec(t, tracker.Report("", at("2026-12-10T18:00:00Z").UTC()), "later", "nov"); rec.Urgency != "urgent" {
 		t.Fatalf("urgent rec %+v", rec)
+	}
+}
+
+func TestReportRoutesEachModelFamily(t *testing.T) {
+	group := func(prefix string, weeklyUsed float64, weeklyReset string) []Window {
+		w := []Window{
+			{ID: prefix + "-weekly", Kind: KindWeekly, UsedPercent: weeklyUsed, ResetsAt: at(weeklyReset)},
+			{ID: prefix + "-5h", Kind: KindSession, UsedPercent: 0},
+		}
+		for i := range w {
+			if prefix == "3p" {
+				w[i].Models = []string{"claude", "gpt"}
+			} else {
+				w[i].ExceptModels = []string{"claude", "gpt"}
+			}
+		}
+		return w
+	}
+	account := func(id string, windows ...[]Window) Snapshot {
+		var all []Window
+		for _, w := range windows {
+			all = append(all, w...)
+		}
+		s := snapshot(id, all)
+		s.Provider = "antigravity"
+		return s
+	}
+	tracker := NewTracker()
+	// "one" is out of its own models but untouched on the shared third-party
+	// allowance; "two" is the other way round and nearly out there.
+	tracker.Put(account("one", group("gemini", 100, "2026-12-13T23:00:00Z"), group("3p", 10, "2026-12-17T09:00:00Z")))
+	tracker.Put(account("two", group("gemini", 50, "2026-12-16T03:00:00Z"), group("3p", 99, "2026-12-15T09:00:00Z")))
+
+	report := tracker.Report("", testNow)
+	if len(report.Routing) != 2 || len(report.Routing[0].Models) != 0 || strings.Join(report.Routing[1].Models, ",") != "claude,gpt" {
+		t.Fatalf("routing %+v", report.Routing)
+	}
+	own, shared := report.Routing[0].Order, report.Routing[1].Order
+	if own[0].Label != "two" || own[0].BasisID != "gemini-weekly" || own[1].Label != "one" || own[1].Basis != coreauth.ResetBasisExhausted {
+		t.Fatalf("own-model order %+v", own)
+	}
+	if shared[0].Label != "one" || shared[0].BasisID != "3p-weekly" || shared[1].Label != "two" || shared[1].Basis != coreauth.ResetBasisNearLimit {
+		t.Fatalf("third-party order %+v", shared)
+	}
+	// Asking for one model returns just the order that model gets.
+	for model, first := range map[string]string{"gemini-4-hydrogen-low": "two", "claude-sonnet-5-5-low": "one", "gpt-oss-120b": "one"} {
+		routing := tracker.Report(model, testNow).Routing
+		if len(routing) != 1 || routing[0].Order[0].Label != first {
+			t.Fatalf("%s routing %+v", model, routing)
+		}
+	}
+
+	// Nearly out ranks ahead of fully out.
+	tracker.Put(account("three", group("gemini", 99, "2026-12-12T00:00:00Z"), group("3p", 100, "2026-12-12T00:00:00Z")))
+	own = tracker.Report("", testNow).Routing[0].Order
+	if own[0].Label != "two" || own[1].Label != "three" || own[2].Label != "one" {
+		t.Fatalf("order with a nearly full account %+v", own)
 	}
 }
 
@@ -616,10 +690,12 @@ func TestReserveFollowsMeasuredPaceNotPlanName(t *testing.T) {
 	tracker := NewTracker()
 	week := weekly(40, "2026-12-14T07:00:00Z")
 	// The same ten minutes of work: the small plan's window fills four times as fast.
-	feed(tracker, "small", testNow, 0, 50, week)
-	small := feed(tracker, "small", testNow, 10, 70, week)
-	feed(tracker, "large", testNow, 0, 50, week)
-	large := feed(tracker, "large", testNow, 10, 55, week)
+	feed(tracker, "small", testNow, 0, 49, week)
+	feed(tracker, "small", testNow, 5, 50, week)
+	small := feed(tracker, "small", testNow, 15, 70, week)
+	feed(tracker, "large", testNow, 0, 49, week)
+	feed(tracker, "large", testNow, 5, 50, week)
+	large := feed(tracker, "large", testNow, 15, 55, week)
 
 	smallWindow, _ := small.window("five_hour")
 	largeWindow, _ := large.window("five_hour")
@@ -629,56 +705,119 @@ func TestReserveFollowsMeasuredPaceNotPlanName(t *testing.T) {
 	if largeWindow.BurnPercentPerMinute != 0.5 || largeWindow.ReservePercent != 10 {
 		t.Fatalf("large plan %+v", largeWindow)
 	}
-	now := testNow.Add(10 * time.Minute)
+	now := testNow.Add(15 * time.Minute)
 	// 70% used: the fast-filling account stops taking new sessions, the slow one does not.
-	if out := outlookFor(small, "m", now); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
+	if out := outlookFor(small, "m", now); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit || out.BasisID != "five_hour" {
 		t.Fatalf("small outlook %+v", out)
 	}
 	// The slow one reaches the same 70% at its own pace and still takes them.
-	large70 := feed(tracker, "large", testNow, 40, 70, week)
-	if out := outlookFor(large70, "m", testNow.Add(40*time.Minute)); out.Blocked {
+	large70 := feed(tracker, "large", testNow, 45, 70, week)
+	if out := outlookFor(large70, "m", testNow.Add(45*time.Minute)); out.Blocked {
 		t.Fatalf("large outlook %+v", out)
 	}
+}
 
-	// An account with no session window at all has no such rule.
-	tracker.Put(snapshot("unlimited", []Window{weekly(99, "2026-12-14T07:00:00Z")}))
-	unlimited, _ := tracker.view(nil, "unlimited", testNow)
-	if out := outlookFor(unlimited, "m", testNow); out.Blocked {
-		t.Fatalf("no session window %+v", out)
+// weeklyOnly stores successive readings of an account whose only limit is weekly.
+func weeklyOnly(tracker *Tracker, id string, minutes int, used float64) Snapshot {
+	s := snapshot(id, []Window{weekly(used, "2026-12-14T07:00:00Z")})
+	s.CheckedAt = testNow.Add(time.Duration(minutes) * time.Minute)
+	s.UsageAt = s.CheckedAt
+	tracker.Put(s)
+	view, _ := tracker.view(nil, id, s.CheckedAt)
+	return view
+}
+
+func TestWeeklyWindowKeepsAReserveToo(t *testing.T) {
+	tracker := NewTracker()
+	// With no measured pace a weekly window keeps its small floor.
+	idle := weeklyOnly(tracker, "idle", 0, 97)
+	if w, _ := idle.window("seven_day"); w.ReservePercent != minLongReservePercent {
+		t.Fatalf("idle weekly window %+v", w)
+	}
+	if out := outlookFor(idle, "m", testNow); out.Blocked || out.Basis != coreauth.ResetBasisWindowReset {
+		t.Fatalf("97%% used with a 2%% reserve %+v", out)
+	}
+	if out := outlookFor(weeklyOnly(tracker, "idle", 30, 98.5), "m", testNow.Add(30*time.Minute)); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit || out.BasisID != "seven_day" {
+		t.Fatalf("98.5%% used %+v", out)
+	}
+
+	// A plan whose weekly allowance is small fills it fast, so it stops taking
+	// new sessions with more left: here 0.3% a minute means 6% for 20 minutes.
+	weeklyOnly(tracker, "small", 0, 80)
+	weeklyOnly(tracker, "small", 10, 83)
+	small := weeklyOnly(tracker, "small", 20, 86)
+	w, _ := small.window("seven_day")
+	if w.BurnPercentPerMinute != 0.3 || w.ReservePercent != 6 {
+		t.Fatalf("small weekly window %+v", w)
+	}
+	now := testNow.Add(20 * time.Minute)
+	if out := outlookFor(small, "m", now); out.Blocked {
+		t.Fatalf("86%% used with a 6%% reserve %+v", out)
+	}
+	if out := outlookFor(weeklyOnly(tracker, "small", 30, 95), "m", testNow.Add(30*time.Minute)); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
+		t.Fatalf("95%% used with a fast weekly pace %+v", out)
+	}
+
+	// A used-up window outranks a nearly full one as the reason.
+	both := snapshot("both", []Window{session(97, "2026-12-10T17:00:00Z"), weekly(100, "2026-12-14T07:00:00Z")})
+	if out := outlookFor(both, "m", testNow); out.Basis != coreauth.ResetBasisExhausted || out.BasisID != "seven_day" {
+		t.Fatalf("near limit and exhausted %+v", out)
 	}
 }
 
 func TestBurnPaceBoundsAndFades(t *testing.T) {
-	if got := reserveFor(0); got != minReservePercent {
+	if got := reserveFor(KindSession, 0); got != minReservePercent {
 		t.Fatalf("idle reserve %v", got)
 	}
-	if got := reserveFor(10); got != maxReservePercent {
+	if got := reserveFor(KindSession, 10); got != maxReservePercent {
 		t.Fatalf("capped reserve %v", got)
+	}
+	if got := reserveFor(KindWeekly, 10); got != maxLongReservePercent {
+		t.Fatalf("capped weekly reserve %v", got)
 	}
 	state := &burnState{}
 	resets := at("2026-12-10T19:00:00Z")
-	state.observe(testNow, 10, resets)
+	state.observe(testNow, 9, resets)
 	state.observe(testNow.Add(30*time.Second), 30, resets) // too close together to measure
-	if state.paceAt(testNow.Add(time.Minute)) != 0 {
-		t.Fatalf("pace from a sub-minute sample: %v", state.rate)
+	if state.edge || state.paceAt(testNow.Add(time.Minute)) != 0 {
+		t.Fatalf("pace from a sub-minute sample: %+v", state)
 	}
-	state.observe(testNow.Add(10*time.Minute), 30, resets)
-	if pace := state.paceAt(testNow.Add(10 * time.Minute)); pace != 2 {
+	// The first rise only marks where measuring starts.
+	state.observe(testNow.Add(5*time.Minute), 10, resets)
+	if !state.edge || state.paceAt(testNow.Add(5*time.Minute)) != 0 {
+		t.Fatalf("pace from the first rise: %+v", state)
+	}
+	state.observe(testNow.Add(15*time.Minute), 30, resets)
+	if pace := state.paceAt(testNow.Add(15 * time.Minute)); pace != 2 {
 		t.Fatalf("pace %v", pace)
 	}
-	if pace := state.paceAt(testNow.Add(10*time.Minute + burnHalfLife)); pace < 0.99 || pace > 1.01 {
+	if pace := state.paceAt(testNow.Add(15*time.Minute + burnHalfLife)); pace < 0.99 || pace > 1.01 {
 		t.Fatalf("pace after one half-life %v", pace)
 	}
 	// A quieter stretch does not erase the learned pace at once.
-	state.observe(testNow.Add(20*time.Minute), 31, resets)
-	if pace := state.paceAt(testNow.Add(20 * time.Minute)); pace < 1.9 {
+	state.observe(testNow.Add(25*time.Minute), 31, resets)
+	if pace := state.paceAt(testNow.Add(25 * time.Minute)); pace < 1.9 {
 		t.Fatalf("pace after a quiet stretch %v", pace)
 	}
 	// The window rolling over restarts the measurement but keeps the pace.
 	next := at("2026-12-11T00:00:00Z")
 	state.observe(testNow.Add(6*time.Hour), 2, next)
-	if state.used != 2 || state.paceAt(testNow.Add(6*time.Hour)) <= 0 {
+	if state.used != 2 || state.edge || state.paceAt(testNow.Add(6*time.Hour)) <= 0 {
 		t.Fatalf("after rollover %+v", state)
+	}
+}
+
+func TestWholePercentReadingsDoNotLookLikeBursts(t *testing.T) {
+	// A provider that reports whole percents: 1% every 30 minutes, sampled
+	// every minute. The step must not be read as 1% in one minute.
+	state := &burnState{}
+	resets := at("2026-12-14T07:00:00Z")
+	for minute := 0; minute <= 95; minute++ {
+		state.observe(testNow.Add(time.Duration(minute)*time.Minute), float64(10+(minute+10)/30), resets)
+	}
+	pace := state.paceAt(testNow.Add(95 * time.Minute))
+	if pace < 0.03 || pace > 0.04 {
+		t.Fatalf("pace %v, want about 1/30", pace)
 	}
 }
 
