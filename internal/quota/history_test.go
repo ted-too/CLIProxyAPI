@@ -2,6 +2,11 @@ package quota
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -137,5 +142,68 @@ func TestFinishedRequestsDriveReadsAndCachedReportDoesNot(t *testing.T) {
 	}
 	if points := historyOf(t, tracker.History(context.Background(), 1, now()), "claude-1", "seven_day"); len(points) != 1 {
 		t.Fatalf("two identical reads must leave one point, got %+v", points)
+	}
+}
+
+func quotaHost(t *testing.T, status int, body string) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+const verifyRefusal = `{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED","details":[
+ {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"%s"}}]}}`
+
+func TestAntigravityTriesEachHostAndKeepsWhatAnswers(t *testing.T) {
+	auth := &coreauth.Auth{ID: "ag", Provider: "antigravity", Metadata: map[string]any{"project_id": "proj-1"}}
+	creds := &fakeCreds{}
+	refused := quotaHost(t, 403, fmt.Sprintf(verifyRefusal, "https://accounts.google.com/v3/signin/continue?x=1"))
+	partial := quotaHost(t, 200, `{"groups":[{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.5}]}]}`)
+	full := quotaHost(t, 200, `{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.25}]},
+ {"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.9}]}]}`)
+	never := quotaHost(t, 500, `{}`)
+
+	// The first host refuses, the second knows only one allowance, the third
+	// completes the picture; a host after that is not asked.
+	windows, _, _, errFetch := AntigravitySource{Hosts: []string{refused, partial, full, never}}.Fetch(context.Background(), creds, auth, nil)
+	if errFetch != nil {
+		t.Fatalf("fetch: %v", errFetch)
+	}
+	if len(windows) != 2 || windows[0].ID != "3p-weekly" || windows[0].UsedPercent != 50 || windows[1].ID != "gemini-weekly" || windows[1].UsedPercent != 75 {
+		t.Fatalf("windows %+v", windows)
+	}
+
+	// Every host refusing surfaces what the owner can do about it.
+	_, _, _, errFetch = AntigravitySource{Hosts: []string{refused, refused}}.Fetch(context.Background(), creds, auth, nil)
+	var action *ActionError
+	if !errors.As(errFetch, &action) || action.Kind != ActionVerifyAccount || action.URL != "https://accounts.google.com/v3/signin/continue?x=1" || action.Message != "Verify your account to continue." {
+		t.Fatalf("action error %#v (%v)", action, errFetch)
+	}
+	// A link that is not Google Accounts is never passed on.
+	elsewhere := quotaHost(t, 403, fmt.Sprintf(verifyRefusal, "https://accounts.google.com.evil.example/continue"))
+	_, _, _, errFetch = AntigravitySource{Hosts: []string{elsewhere}}.Fetch(context.Background(), creds, auth, nil)
+	if !errors.As(errFetch, &action) || action.URL != "" {
+		t.Fatalf("untrusted link kept: %#v", action)
+	}
+
+	// The tracker carries the fix into the snapshot and clears it once a read works.
+	source := AntigravitySource{Hosts: []string{refused}}
+	tracker := NewTracker(source)
+	tracker.Bind(&fakeCreds{auths: []*coreauth.Auth{auth}}, nil)
+	tracker.RefreshAll(context.Background(), true)
+	snapshots := tracker.Snapshots()
+	if len(snapshots) != 1 || snapshots[0].Action == nil || snapshots[0].Action.Kind != ActionVerifyAccount || snapshots[0].Windows == nil {
+		t.Fatalf("snapshot %+v", snapshots)
+	}
+	working := NewTracker(AntigravitySource{Hosts: []string{refused, full}})
+	working.Bind(&fakeCreds{auths: []*coreauth.Auth{auth}}, nil)
+	working.RefreshAll(context.Background(), true)
+	if got := working.Snapshots(); len(got) != 1 || got[0].Action != nil || got[0].Error != "" || len(got[0].Windows) != 2 {
+		t.Fatalf("working snapshot %+v", got)
 	}
 }

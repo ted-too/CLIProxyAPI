@@ -90,10 +90,21 @@ type Snapshot struct {
 	// UsageAt is when the usage percentages were last known: the last full
 	// read, or a later ordinary response for providers that report usage on
 	// every reply.
-	UsageAt      time.Time     `json:"usage_at"`
-	Error        string        `json:"error,omitempty"`
+	UsageAt time.Time `json:"usage_at"`
+	Error   string    `json:"error,omitempty"`
+	// Action is what the owner can do about Error, when the provider said.
+	Action       *Action       `json:"action,omitempty"`
 	Windows      []Window      `json:"windows"`
 	BankedResets []BankedReset `json:"banked_resets"`
+}
+
+// Action is a fix only the account owner can make, such as verifying the
+// account with the provider.
+type Action struct {
+	Kind string `json:"kind"`
+	// Message is the provider's own wording.
+	Message string `json:"message"`
+	URL     string `json:"url,omitempty"`
 }
 
 func (s Snapshot) window(id string) (Window, bool) {

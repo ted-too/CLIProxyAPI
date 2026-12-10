@@ -2,9 +2,11 @@ package quota
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +48,76 @@ type LiveObserver interface {
 	Observe(auth *coreauth.Auth) ([]Window, time.Time)
 }
 
+// ActionError is a failed read the account owner can fix, with where to go.
+type ActionError struct {
+	Status  int
+	Message string
+	// Kind names the fix; ActionVerifyAccount is the only one so far.
+	Kind string
+	// URL is where the owner goes to do it. Empty when the provider gave none.
+	URL string
+}
+
+// ActionVerifyAccount means the provider wants the owner to verify the account.
+const ActionVerifyAccount = "verify_account"
+
+func (e *ActionError) Error() string {
+	return fmt.Sprintf("status %d: %s", e.Status, e.Message)
+}
+
+// googleAccountsURL returns raw only when it is a plain https link to Google
+// Accounts. A recovery link from a response body is shown to the owner as a
+// button, so nothing else is passed through.
+func googleAccountsURL(raw string) string {
+	parsed, errParse := url.Parse(strings.TrimSpace(raw))
+	if errParse != nil || parsed.Scheme != "https" || parsed.Host != "accounts.google.com" || parsed.User != nil {
+		return ""
+	}
+	return parsed.String()
+}
+
+// antigravityActionError recognises a Cloud Code refusal that asks the owner
+// to verify the account.
+func antigravityActionError(status int, body []byte) *ActionError {
+	if status != http.StatusForbidden {
+		return nil
+	}
+	root := ojson.NewDoc(body).Get("error")
+	required, link := false, ""
+	root.Get("details").ForEach(func(_, detail ojson.Result) bool {
+		if detail.Get("reason").String() == "VALIDATION_REQUIRED" {
+			required = true
+		}
+		if link == "" {
+			link = googleAccountsURL(detail.Get("metadata.validation_url").String())
+		}
+		if link == "" {
+			link = googleAccountsURL(detail.Get("metadata.validationUrl").String())
+		}
+		return true
+	})
+	if !required && link == "" {
+		return nil
+	}
+	message := strings.TrimSpace(root.Get("message").String())
+	if message == "" {
+		message = "Verify your account to continue."
+	}
+	if len(message) > maxErrorMessage {
+		message = message[:maxErrorMessage]
+	}
+	return &ActionError{Status: status, Message: message, Kind: ActionVerifyAccount, URL: link}
+}
+
+// statusError is a non-2xx answer with its body, for callers that read it.
+type statusError struct {
+	status int
+	body   []byte
+	text   string
+}
+
+func (e *statusError) Error() string { return e.text }
+
 func fetchJSON(ctx context.Context, client Client, auth *coreauth.Auth, method, targetURL string, body []byte, headers http.Header) ([]byte, error) {
 	req, errNew := client.NewHttpRequest(ctx, auth, method, targetURL, body, headers)
 	if errNew != nil {
@@ -67,9 +139,9 @@ func fetchJSON(ctx context.Context, client Client, auth *coreauth.Auth, method, 
 			if len(message) > maxErrorMessage {
 				message = message[:maxErrorMessage]
 			}
-			return nil, fmt.Errorf("status %d: %s", resp.StatusCode, message)
+			return nil, &statusError{status: resp.StatusCode, body: data, text: fmt.Sprintf("status %d: %s", resp.StatusCode, message)}
 		}
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
+		return nil, &statusError{status: resp.StatusCode, body: data, text: fmt.Sprintf("status %d", resp.StatusCode)}
 	}
 	return data, nil
 }
@@ -218,16 +290,30 @@ func (ClaudeSource) Observe(auth *coreauth.Auth) ([]Window, time.Time) {
 type AntigravitySource struct {
 	// BaseURL overrides the Cloud Code origin (tests).
 	BaseURL string
+	// Hosts overrides the list of origins tried in order (tests).
+	Hosts []string
 }
 
 // Provider implements Source.
 func (AntigravitySource) Provider() string { return "antigravity" }
 
+// antigravityQuotaHosts are tried in order. One host can refuse an account, or
+// answer with only the Claude and GPT allowance, while another answers in
+// full, so buckets are gathered until the Gemini allowance is among them.
+var antigravityQuotaHosts = []string{
+	"https://daily-cloudcode-pa.googleapis.com",
+	"https://daily-cloudcode-pa.sandbox.googleapis.com",
+	"https://cloudcode-pa.googleapis.com",
+}
+
 // Fetch implements Source.
 func (s AntigravitySource) Fetch(ctx context.Context, client Client, auth *coreauth.Auth, _ *config.Config) ([]Window, []BankedReset, string, error) {
-	base := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
-	if base == "" {
-		base = "https://daily-cloudcode-pa.googleapis.com"
+	hosts := antigravityQuotaHosts
+	if base := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/"); base != "" {
+		hosts = []string{base}
+	}
+	if len(s.Hosts) > 0 {
+		hosts = s.Hosts
 	}
 	project := ""
 	if auth != nil && auth.Metadata != nil {
@@ -244,12 +330,58 @@ func (s AntigravitySource) Fetch(ctx context.Context, client Client, auth *corea
 	}
 	headers := http.Header{}
 	headers.Set("Content-Type", "application/json")
-	data, errFetch := fetchJSON(ctx, client, auth, http.MethodPost, base+"/v1internal:retrieveUserQuotaSummary", body.Bytes(), headers)
-	if errFetch != nil {
-		return nil, nil, "", errFetch
+
+	var windows []Window
+	var resets []BankedReset
+	var firstErr error
+	var action *ActionError
+	answered := false
+	seen := make(map[string]struct{})
+	for _, host := range hosts {
+		data, errFetch := fetchJSON(ctx, client, auth, http.MethodPost, strings.TrimRight(host, "/")+"/v1internal:retrieveUserQuotaSummary", body.Bytes(), headers.Clone())
+		if errFetch != nil {
+			if firstErr == nil {
+				firstErr = errFetch
+			}
+			var refused *statusError
+			if errors.As(errFetch, &refused) && (action == nil || action.URL == "") {
+				if found := antigravityActionError(refused.status, refused.body); found != nil {
+					action = found
+				}
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		answered = true
+		gotWindows, gotResets := parseAntigravityQuota(data)
+		hasGemini := false
+		for _, w := range gotWindows {
+			if _, dup := seen[w.ID]; !dup {
+				seen[w.ID] = struct{}{}
+				windows = append(windows, w)
+			}
+		}
+		for id := range seen {
+			if strings.HasPrefix(strings.ToLower(id), "gemini-") {
+				hasGemini = true
+			}
+		}
+		if len(resets) == 0 {
+			resets = gotResets
+		}
+		if hasGemini {
+			break
+		}
 	}
-	windows, resets := parseAntigravityQuota(data)
-	return windows, resets, "", nil
+	if len(windows) > 0 || answered {
+		return windows, resets, "", nil
+	}
+	if action != nil {
+		return nil, nil, "", action
+	}
+	return nil, nil, "", firstErr
 }
 
 func parseAntigravityQuota(data []byte) ([]Window, []BankedReset) {

@@ -2,6 +2,7 @@ package quota
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -253,6 +254,11 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 	if errFetch != nil {
 		// Keep the last good data; staleness is judged from CheckedAt.
 		snapshot.Error = errFetch.Error()
+		snapshot.Action = nil
+		var fixable *ActionError
+		if errors.As(errFetch, &fixable) {
+			snapshot.Action = &Action{Kind: fixable.Kind, Message: fixable.Message, URL: fixable.URL}
+		}
 		// A credential that has never been read still reports lists, not null.
 		if snapshot.Windows == nil {
 			snapshot.Windows = []Window{}
@@ -267,6 +273,7 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 		return
 	}
 	snapshot.Error = ""
+	snapshot.Action = nil
 	snapshot.CheckedAt = now
 	snapshot.UsageAt = now
 	snapshot.Plan = plan
