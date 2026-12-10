@@ -18,6 +18,10 @@ import (
 //     limits that cover every model.
 //   - refresh: "true" re-reads every credential's quota before answering.
 //
+// Quota is read on demand. Without refresh, accounts last read more than
+// min_refresh_interval_seconds ago are re-read in the background and appear
+// on the next request; an idle proxy makes no upstream calls.
+//
 // The endpoint is read-only: the proxy never redeems a banked reset.
 func (h *Handler) GetRoutingQuota(c *gin.Context) {
 	tracker := quota.Default()
@@ -30,12 +34,12 @@ func (h *Handler) GetRoutingQuota(c *gin.Context) {
 		strategy = coreauth.SelectorStrategyName(h.authManager.Selector())
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"generated_at":             report.GeneratedAt,
-		"model":                    report.Model,
-		"strategy":                 strategy,
-		"refresh_interval_seconds": report.RefreshIntervalSeconds,
-		"accounts":                 report.Accounts,
-		"routing":                  report.Routing,
-		"recommendations":          report.Recommendations,
+		"generated_at":                 report.GeneratedAt,
+		"model":                        report.Model,
+		"strategy":                     strategy,
+		"min_refresh_interval_seconds": report.MinRefreshIntervalSeconds,
+		"accounts":                     report.Accounts,
+		"routing":                      report.Routing,
+		"recommendations":              report.Recommendations,
 	})
 }

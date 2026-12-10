@@ -13,10 +13,17 @@ import (
 )
 
 const (
-	// DefaultInterval is how often each credential's quota is re-read.
+	// DefaultInterval is the shortest gap between two reads of one
+	// credential's quota. Reads are demand-driven: nothing is fetched while
+	// the proxy is idle.
 	DefaultInterval = 5 * time.Minute
-	// staleAfter is how long a snapshot may guide routing without a refresh.
+	// staleAfter is how long usage percentages are trusted. Older data no
+	// longer marks a credential exhausted or near its limit.
 	staleAfter = 3 * DefaultInterval
+	// maxDeadlineAge is how long reset times and banked-reset expiries keep
+	// guiding routing. They are absolute timestamps, so they stay valid long
+	// after the usage numbers have gone stale.
+	maxDeadlineAge = 24 * time.Hour
 	// startupWait bounds how long Start waits for the first refresh.
 	startupWait = 8 * time.Second
 	// nearLimitPercent is where a session window stops taking new sessions
@@ -31,12 +38,17 @@ type Credentials interface {
 	List() []*coreauth.Auth
 }
 
-// Tracker polls quota sources and answers routing and reporting questions.
+// Tracker reads quota sources on demand and answers routing and reporting
+// questions. A credential is re-read only when something needs its data: a
+// new session being routed, or a quota report being requested. An idle proxy
+// makes no upstream calls.
 type Tracker struct {
 	mu        sync.RWMutex
 	snapshots map[string]Snapshot
 	sources   map[string]Source
 	inflight  map[string]bool
+	attempted map[string]time.Time
+	ctx       context.Context
 	creds     Credentials
 	cfg       func() *config.Config
 	now       func() time.Time
@@ -49,6 +61,8 @@ func NewTracker(sources ...Source) *Tracker {
 		snapshots: make(map[string]Snapshot),
 		sources:   make(map[string]Source),
 		inflight:  make(map[string]bool),
+		attempted: make(map[string]time.Time),
+		ctx:       context.Background(),
 		now:       time.Now,
 	}
 	for _, source := range sources {
@@ -71,42 +85,48 @@ func (t *Tracker) Bind(creds Credentials, cfg func() *config.Config) {
 	t.mu.Unlock()
 }
 
-// Start refreshes every credential now and then on DefaultInterval until ctx
-// ends. It returns once the first refresh has finished or startupWait has
+// Start reads every credential once and keeps ctx for later demand-driven
+// reads. It returns once that first read has finished or startupWait has
 // passed, whichever comes first, so the first sessions after a restart are
 // not bound to a credential before any quota data exists. The reads
 // themselves are never cut short. Calling it more than once is safe.
 func (t *Tracker) Start(ctx context.Context) {
 	t.startOnce.Do(func() {
+		t.mu.Lock()
+		t.ctx = ctx
+		t.mu.Unlock()
 		first := make(chan struct{})
 		go func() {
-			ticker := time.NewTicker(DefaultInterval)
-			defer ticker.Stop()
 			t.RefreshAll(ctx, true)
 			close(first)
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				}
-				t.RefreshAll(ctx, false)
-			}
 		}()
 		wait := time.NewTimer(startupWait)
 		defer wait.Stop()
 		select {
 		case <-first:
 		case <-wait.C:
-			log.Warnf("quota: first refresh still running after %s; routing starts without quota data", startupWait)
+			log.Warnf("quota: first read still running after %s; routing starts without quota data", startupWait)
 		case <-ctx.Done():
 		}
 	})
 }
 
-// RefreshAll re-reads every supported credential. With wait it returns once
-// the reads finish; otherwise they continue in the background.
+// RefreshAll re-reads every supported credential now. With wait it returns
+// once the reads finish; otherwise they continue in the background.
 func (t *Tracker) RefreshAll(ctx context.Context, wait bool) {
+	t.refreshAll(ctx, wait, false)
+}
+
+// RefreshDue re-reads, in the background, the credentials whose last read is
+// older than DefaultInterval.
+func (t *Tracker) RefreshDue() {
+	t.mu.RLock()
+	ctx := t.ctx
+	t.mu.RUnlock()
+	t.refreshAll(ctx, false, true)
+}
+
+func (t *Tracker) refreshAll(ctx context.Context, wait, onlyDue bool) {
 	t.mu.RLock()
 	creds := t.creds
 	t.mu.RUnlock()
@@ -124,7 +144,7 @@ func (t *Tracker) RefreshAll(ctx context.Context, wait bool) {
 			continue
 		}
 		live[auth.ID] = struct{}{}
-		if !t.begin(auth.ID) {
+		if !t.begin(auth.ID, onlyDue) {
 			continue
 		}
 		wg.Add(1)
@@ -138,6 +158,7 @@ func (t *Tracker) RefreshAll(ctx context.Context, wait bool) {
 	for id := range t.snapshots {
 		if _, ok := live[id]; !ok {
 			delete(t.snapshots, id)
+			delete(t.attempted, id)
 		}
 	}
 	t.mu.Unlock()
@@ -146,14 +167,38 @@ func (t *Tracker) RefreshAll(ctx context.Context, wait bool) {
 	}
 }
 
-func (t *Tracker) begin(authID string) bool {
+// begin claims a read for authID. With onlyDue it declines while the last
+// attempt, successful or not, is younger than DefaultInterval, so a failing
+// provider is not retried on every request.
+func (t *Tracker) begin(authID string, onlyDue bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.inflight[authID] {
 		return false
 	}
+	now := t.now()
+	if last, ok := t.attempted[authID]; onlyDue && ok && now.Sub(last) < DefaultInterval {
+		return false
+	}
 	t.inflight[authID] = true
+	t.attempted[authID] = now
 	return true
+}
+
+// refreshIfDue starts a background read of one credential when its data is
+// older than DefaultInterval.
+func (t *Tracker) refreshIfDue(auth *coreauth.Auth) {
+	t.mu.RLock()
+	creds, ctx := t.creds, t.ctx
+	t.mu.RUnlock()
+	source, ok := t.sources[providerKey(auth)]
+	if creds == nil || !ok || auth.Disabled || auth.Status == coreauth.StatusDisabled || !t.begin(auth.ID, true) {
+		return
+	}
+	go func() {
+		defer t.end(auth.ID)
+		t.refresh(ctx, creds, source, auth)
+	}()
 }
 
 func (t *Tracker) end(authID string) {
@@ -235,6 +280,9 @@ func (t *Tracker) ResetOutlook(auth *coreauth.Auth, model string, now time.Time)
 	if t == nil || auth == nil {
 		return coreauth.ResetOutlook{Basis: coreauth.ResetBasisUnknown}
 	}
+	// Routing a new session is one of the two things that asks for fresh data.
+	// The read runs in the background; this pick uses what is already known.
+	t.refreshIfDue(auth)
 	t.mu.RLock()
 	snapshot, ok := t.snapshots[auth.ID]
 	t.mu.RUnlock()
@@ -248,9 +296,12 @@ func (t *Tracker) ResetOutlook(auth *coreauth.Auth, model string, now time.Time)
 // the model would be lost, whether to a window reset or to a banked reset
 // expiring unredeemed.
 func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOutlook {
-	if snapshot.CheckedAt.IsZero() || now.Sub(snapshot.CheckedAt) > staleAfter {
+	age := now.Sub(snapshot.CheckedAt)
+	if snapshot.CheckedAt.IsZero() || age > maxDeadlineAge {
 		return coreauth.ResetOutlook{Basis: coreauth.ResetBasisUnknown}
 	}
+	// Reset times stay valid as the snapshot ages; how full a window is does not.
+	usageFresh := age <= staleAfter
 	relevant := make(map[string]struct{})
 	out := coreauth.ResetOutlook{Known: true, Basis: coreauth.ResetBasisNoDeadline}
 	// consider keeps the two earliest distinct deadlines.
@@ -275,11 +326,11 @@ func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOu
 			// The window rolled over since the last read; its numbers are void.
 			continue
 		}
-		if w.UsedPercent >= 100 {
+		if usageFresh && w.UsedPercent >= 100 {
 			return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisExhausted, BasisID: w.ID}
 		}
 		if w.Kind == KindSession {
-			if w.UsedPercent >= nearLimitPercent {
+			if usageFresh && w.UsedPercent >= nearLimitPercent {
 				return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisNearLimit, BasisID: w.ID}
 			}
 			// A session window refills on its own within hours; nothing is lost.

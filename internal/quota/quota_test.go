@@ -188,10 +188,15 @@ func TestOutlookBlockedStaleAndUnstarted(t *testing.T) {
 	if out := outlookFor(snapshot("a", []Window{session(100, "2026-12-10T13:00:00Z"), weekly(40, "2026-12-14T07:00:00Z")}), "m", testNow); out.Blocked {
 		t.Fatalf("rolled-over session %+v", out)
 	}
-	stale := snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z")})
+	// Past staleAfter the usage numbers stop blocking, but the reset time still ranks.
+	stale := snapshot("a", []Window{session(99, "2026-12-10T17:00:00Z"), weekly(100, "2026-12-14T07:00:00Z")})
 	stale.CheckedAt = testNow.Add(-staleAfter - time.Minute)
-	if out := outlookFor(stale, "m", testNow); out.Known {
+	if out := outlookFor(stale, "m", testNow); !out.Known || out.Blocked || !out.Deadline.Equal(*at("2026-12-14T07:00:00Z")) {
 		t.Fatalf("stale %+v", out)
+	}
+	stale.CheckedAt = testNow.Add(-maxDeadlineAge - time.Minute)
+	if out := outlookFor(stale, "m", testNow); out.Known {
+		t.Fatalf("too old %+v", out)
 	}
 	unstarted := snapshot("a", []Window{{ID: "3p-weekly", Kind: KindWeekly, UsedPercent: 0}})
 	if out := outlookFor(unstarted, "m", testNow); !out.Known || !out.Deadline.IsZero() || out.Basis != coreauth.ResetBasisNoDeadline {
@@ -400,5 +405,106 @@ func TestTiedBankedExpiryFallsBackToNextDeadline(t *testing.T) {
 	out := outlookFor(snapshot("x", []Window{weekly(45, "2026-12-14T07:00:00Z")}, shared()), "m", testNow)
 	if !out.Deadline.Equal(*at("2026-12-10T22:00:00Z")) || !out.Secondary.Equal(*at("2026-12-14T07:00:00Z")) {
 		t.Fatalf("outlook %+v", out)
+	}
+}
+
+type countingSource struct {
+	mu    sync.Mutex
+	calls int
+	fail  bool
+	done  chan struct{}
+}
+
+func (c *countingSource) Provider() string { return "claude" }
+
+func (c *countingSource) Fetch(context.Context, Client, *coreauth.Auth, *config.Config) ([]Window, []BankedReset, string, error) {
+	c.mu.Lock()
+	c.calls++
+	fail := c.fail
+	c.mu.Unlock()
+	defer func() { c.done <- struct{}{} }()
+	if fail {
+		return nil, nil, "", io.ErrUnexpectedEOF
+	}
+	return []Window{weekly(40, "2026-12-14T07:00:00Z")}, nil, "", nil
+}
+
+func (c *countingSource) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func (c *countingSource) await(t *testing.T) {
+	t.Helper()
+	select {
+	case <-c.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected a quota read")
+	}
+}
+
+func TestReadsAreDemandDrivenAndThrottled(t *testing.T) {
+	source := &countingSource{done: make(chan struct{}, 16)}
+	auth := &coreauth.Auth{ID: "claude-1", Provider: "claude"}
+	creds := &fakeCreds{auths: []*coreauth.Auth{auth}}
+	clock := testNow
+	var clockMu sync.Mutex
+	advance := func(d time.Duration) { clockMu.Lock(); clock = clock.Add(d); clockMu.Unlock() }
+	tracker := NewTracker(source)
+	tracker.now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	tracker.Bind(creds, nil)
+
+	// Start reads once and schedules nothing else.
+	tracker.Start(context.Background())
+	source.await(t)
+	if source.count() != 1 {
+		t.Fatalf("reads after start = %d", source.count())
+	}
+
+	// Fresh data: routing and reports ask for nothing.
+	for i := 0; i < 5; i++ {
+		tracker.ResetOutlook(auth, "m", tracker.now())
+		tracker.Report("m", tracker.now())
+	}
+	if source.count() != 1 {
+		t.Fatalf("reads while fresh = %d", source.count())
+	}
+
+	// Time passing alone reads nothing; the next new session triggers one read.
+	advance(DefaultInterval + time.Minute)
+	if source.count() != 1 {
+		t.Fatalf("idle reads = %d", source.count())
+	}
+	if out := tracker.ResetOutlook(auth, "m", tracker.now()); !out.Known {
+		t.Fatalf("pick must use the data it already has: %+v", out)
+	}
+	source.await(t)
+	tracker.ResetOutlook(auth, "m", tracker.now())
+	if source.count() != 2 {
+		t.Fatalf("reads after one demand = %d", source.count())
+	}
+
+	// A report request is the other trigger.
+	advance(DefaultInterval + time.Minute)
+	tracker.Report("m", tracker.now())
+	source.await(t)
+	if source.count() != 3 {
+		t.Fatalf("reads after report = %d", source.count())
+	}
+
+	// A failing provider is retried at most once per interval.
+	source.mu.Lock()
+	source.fail = true
+	source.mu.Unlock()
+	advance(DefaultInterval + time.Minute)
+	tracker.ResetOutlook(auth, "m", tracker.now())
+	source.await(t)
+	for i := 0; i < 5; i++ {
+		tracker.ResetOutlook(auth, "m", tracker.now())
+		tracker.Report("m", tracker.now())
+	}
+	if source.count() != 4 {
+		t.Fatalf("reads while failing = %d", source.count())
 	}
 }

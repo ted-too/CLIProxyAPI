@@ -74,25 +74,31 @@ type Recommendation struct {
 
 // Report is the full quota picture served by the management API.
 type Report struct {
-	GeneratedAt            time.Time         `json:"generated_at"`
-	Model                  string            `json:"model"`
-	RefreshIntervalSeconds int               `json:"refresh_interval_seconds"`
-	Accounts               []Snapshot        `json:"accounts"`
-	Routing                []ProviderRouting `json:"routing"`
-	Recommendations        []Recommendation  `json:"recommendations"`
+	GeneratedAt time.Time `json:"generated_at"`
+	Model       string    `json:"model"`
+	// MinRefreshIntervalSeconds is the shortest gap between two reads of one
+	// account. Reads only happen on demand.
+	MinRefreshIntervalSeconds int               `json:"min_refresh_interval_seconds"`
+	Accounts                  []Snapshot        `json:"accounts"`
+	Routing                   []ProviderRouting `json:"routing"`
+	Recommendations           []Recommendation  `json:"recommendations"`
 }
 
 // Report builds the quota picture. model selects which limit windows the
 // routing order is computed for; empty means limits that cover every model.
 func (t *Tracker) Report(model string, now time.Time) Report {
+	// Someone asking for the report is the other thing that asks for fresh
+	// data: accounts read more than DefaultInterval ago are re-read in the
+	// background and show up on the next request.
+	t.RefreshDue()
 	snapshots := t.Snapshots()
 	report := Report{
-		GeneratedAt:            now.UTC(),
-		Model:                  model,
-		RefreshIntervalSeconds: int(DefaultInterval / time.Second),
-		Accounts:               snapshots,
-		Routing:                []ProviderRouting{},
-		Recommendations:        []Recommendation{},
+		GeneratedAt:               now.UTC(),
+		Model:                     model,
+		MinRefreshIntervalSeconds: int(DefaultInterval / time.Second),
+		Accounts:                  snapshots,
+		Routing:                   []ProviderRouting{},
+		Recommendations:           []Recommendation{},
 	}
 	byProvider := make(map[string][]Snapshot)
 	var providers []string
