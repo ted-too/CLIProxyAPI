@@ -3,6 +3,7 @@ package managementv8
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -16,10 +17,12 @@ import (
 func TestGetCacheHealthServesReport(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	now := time.Now()
+	// The default tracker is process-wide, so each run uses its own conversation.
+	sessionID := "cache-endpoint-" + strconv.FormatInt(now.UnixNano(), 36)
 	for i, tokens := range [][3]int64{{100, 0, 20000}, {100, 20000, 2000}} {
 		cachehealth.Default().HandleUsage(t.Context(), usage.Record{
 			Provider: "claude", AuthID: "cache-endpoint-auth", AuthIndex: "idx-cache", Model: "claude-opus-5-5",
-			SessionID: "cache-endpoint-session", RequestedAt: now.Add(time.Duration(i-2) * time.Minute),
+			SessionID: sessionID, RequestedAt: now.Add(time.Duration(i-2) * time.Minute),
 			Detail: usage.Detail{InputTokens: tokens[0], CacheReadTokens: tokens[1], CacheCreationTokens: tokens[2], OutputTokens: 10},
 		})
 	}
@@ -28,14 +31,14 @@ func TestGetCacheHealthServesReport(t *testing.T) {
 	router.GET("/v8/management/observability/cache", handler.GetCacheHealth)
 
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v8/management/observability/cache?limit=5", nil))
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v8/management/observability/cache?limit=0", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", w.Code, w.Body.String())
 	}
 	doc := ojson.NewDoc(w.Body.Bytes())
 	found := false
 	doc.Get("conversations").ForEach(func(_, conv ojson.Result) bool {
-		if conv.Get("session_id").String() != "cache-endpoint-session" {
+		if conv.Get("session_id").String() != sessionID {
 			return true
 		}
 		found = true
@@ -47,13 +50,15 @@ func TestGetCacheHealthServesReport(t *testing.T) {
 	if !found {
 		t.Fatalf("conversation missing: %s", w.Body.String())
 	}
-	if !doc.Get("accounts.0.last_hour.requests").Exists() || !doc.Get("findings").IsArray() || !doc.Get("since").Exists() {
+	if !doc.Get("accounts.0.last_hour.requests").Exists() || !doc.Get("accounts.0.days.0.date").Exists() || !doc.Get("findings").IsArray() || !doc.Get("from_date").Exists() {
 		t.Fatalf("shape: %s", w.Body.String())
 	}
 
-	bad := httptest.NewRecorder()
-	router.ServeHTTP(bad, httptest.NewRequest(http.MethodGet, "/v8/management/observability/cache?limit=x", nil))
-	if bad.Code != http.StatusBadRequest {
-		t.Fatalf("bad limit status %d", bad.Code)
+	for _, query := range []string{"limit=x", "days=0", "days=abc"} {
+		bad := httptest.NewRecorder()
+		router.ServeHTTP(bad, httptest.NewRequest(http.MethodGet, "/v8/management/observability/cache?"+query, nil))
+		if bad.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status %d", query, bad.Code)
+		}
 	}
 }

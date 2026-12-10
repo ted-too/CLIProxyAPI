@@ -92,14 +92,28 @@ type ColdRequests struct {
 	Unexplained int64 `json:"unexplained"`
 }
 
+// DayTotals is one credential's tally for one UTC day.
+type DayTotals struct {
+	Date string `json:"date"`
+	Totals
+	// Moves counts conversations that arrived on this credential from another.
+	Moves int64 `json:"moves"`
+	// ResentTokens is the input those arrivals had to send uncached.
+	ResentTokens int64 `json:"resent_tokens"`
+}
+
 // AccountReport is the cache tally for one credential.
 type AccountReport struct {
 	AuthID    string `json:"auth_id"`
 	AuthIndex string `json:"auth_index"`
 	Provider  string `json:"provider"`
 	Label     string `json:"label,omitempty"`
-	Total     Totals `json:"total"`
-	LastHour  Totals `json:"last_hour"`
+	// Total covers the reported days.
+	Total Totals `json:"total"`
+	// LastHour is kept in memory only and starts again with the proxy.
+	LastHour Totals `json:"last_hour"`
+	// Days lists each reported day that had traffic, oldest first.
+	Days []DayTotals `json:"days"`
 }
 
 // ConversationReport is the cache tally for one conversation.
@@ -134,8 +148,13 @@ type Finding struct {
 
 // Report is the full cache-health picture.
 type Report struct {
-	GeneratedAt   time.Time            `json:"generated_at"`
-	Since         time.Time            `json:"since"`
+	GeneratedAt time.Time `json:"generated_at"`
+	// FromDate and ToDate bound the reported UTC days, inclusive.
+	FromDate string `json:"from_date"`
+	ToDate   string `json:"to_date"`
+	// Persisted is false when no KV store is available and the tallies only
+	// live in memory.
+	Persisted     bool                 `json:"persisted"`
 	Total         Totals               `json:"total"`
 	Moves         int64                `json:"moves"`
 	ResentTokens  int64                `json:"resent_tokens"`
@@ -151,30 +170,41 @@ type bucket struct {
 
 type account struct {
 	authID, authIndex, provider string
-	total                       Totals
 	buckets                     [hourBuckets]bucket
+}
+
+// dayAccount is one credential's persisted tally for one day.
+type dayAccount struct {
+	AuthIndex    string `json:"auth_index"`
+	Provider     string `json:"provider"`
+	Totals       Totals `json:"totals"`
+	Moves        int64  `json:"moves"`
+	ResentTokens int64  `json:"resent_tokens"`
 }
 
 // stream is one model's requests within a conversation. Caches are per
 // model, so a side request on another model must not look like a cold turn.
 type stream struct {
-	lastAuth  string
-	lastAt    time.Time
-	lastInput int64
-	requests  int64
+	LastAuth  string    `json:"last_auth"`
+	LastAt    time.Time `json:"last_at"`
+	LastInput int64     `json:"last_input"`
+	Requests  int64     `json:"requests"`
 }
 
+// session is a conversation's running state. It is persisted as is, so
+// classification carries on across a restart.
 type session struct {
-	id, provider string
-	models       map[string]*stream
-	accounts     []string
-	startedAt    time.Time
-	lastAt       time.Time
-	moves        int64
-	resent       int64
-	compactions  int64
-	cold         ColdRequests
-	total        Totals
+	ID          string             `json:"id"`
+	Provider    string             `json:"provider"`
+	Models      map[string]*stream `json:"models"`
+	Accounts    []string           `json:"accounts"`
+	StartedAt   time.Time          `json:"started_at"`
+	LastAt      time.Time          `json:"last_at"`
+	Moves       int64              `json:"moves"`
+	Resent      int64              `json:"resent"`
+	Compactions int64              `json:"compactions"`
+	Cold        ColdRequests       `json:"cold"`
+	Total       Totals             `json:"total"`
 }
 
 // Tracker aggregates usage records. It implements usage.Plugin.
@@ -182,20 +212,23 @@ type Tracker struct {
 	mu       sync.Mutex
 	accounts map[string]*account
 	sessions map[string]*session
-	total    Totals
-	moves    int64
-	resent   int64
-	since    time.Time
-	now      func() time.Time
+	// days holds recent days in memory: date -> auth ID -> tally. Older days
+	// live only in the KV store.
+	days          map[string]map[string]*dayAccount
+	dirtyDays     map[string]bool
+	dirtySessions bool
+	now           func() time.Time
+	startOnce     sync.Once
 }
 
 // NewTracker builds an empty tracker.
 func NewTracker() *Tracker {
 	return &Tracker{
-		accounts: make(map[string]*account),
-		sessions: make(map[string]*session),
-		since:    time.Now().UTC(),
-		now:      time.Now,
+		accounts:  make(map[string]*account),
+		sessions:  make(map[string]*session),
+		days:      make(map[string]map[string]*dayAccount),
+		dirtyDays: make(map[string]bool),
+		now:       time.Now,
 	}
 }
 
@@ -229,7 +262,6 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.total.add(one)
 
 	acct := t.accounts[record.AuthID]
 	if acct == nil {
@@ -237,7 +269,11 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		t.accounts[record.AuthID] = acct
 	}
 	acct.authIndex, acct.provider = record.AuthIndex, record.Provider
-	acct.total.add(one)
+	date := dateOf(at)
+	day := t.dayLocked(date, record.AuthID)
+	day.AuthIndex, day.Provider = record.AuthIndex, record.Provider
+	day.Totals.add(one)
+	t.dirtyDays[date] = true
 	minute := at.Unix() / 60
 	slot := &acct.buckets[minute%hourBuckets]
 	if slot.minute != minute {
@@ -252,49 +288,66 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	s := t.sessions[sessionID]
 	if s == nil {
 		t.evictLocked(at)
-		s = &session{id: sessionID, provider: record.Provider, models: make(map[string]*stream), startedAt: at}
+		s = &session{ID: sessionID, Provider: record.Provider, Models: make(map[string]*stream), StartedAt: at}
 		t.sessions[sessionID] = s
 	}
-	s.total.add(one)
-	s.lastAt = at
-	if !contains(s.accounts, record.AuthIndex) {
-		s.accounts = append(s.accounts, record.AuthIndex)
+	t.dirtySessions = true
+	s.Total.add(one)
+	s.LastAt = at
+	if !contains(s.Accounts, record.AuthIndex) {
+		s.Accounts = append(s.Accounts, record.AuthIndex)
 	}
 
 	model := strings.TrimSpace(record.Model)
-	st := s.models[model]
+	st := s.Models[model]
 	if st == nil {
 		st = &stream{}
-		s.models[model] = st
+		s.Models[model] = st
 	}
-	if st.requests > 0 {
-		moved := st.lastAuth != record.AuthID
+	if st.Requests > 0 {
+		moved := st.LastAuth != record.AuthID
 		if moved {
-			s.moves++
-			t.moves++
+			s.Moves++
+			day.Moves++
 		}
 		switch {
-		case st.lastInput < minCacheableTokens:
+		case st.LastInput < minCacheableTokens:
 			// The previous prompt was too small to have been cached.
-		case in.TotalTokens < st.lastInput/2:
+		case in.TotalTokens < st.LastInput/2:
 			// The conversation was compacted; a smaller prompt is a new prefix.
-			s.compactions++
-		case in.CacheReadTokens < st.lastInput/2:
+			s.Compactions++
+		case in.CacheReadTokens < st.LastInput/2:
 			// Most of the previous prompt should have come from cache and did not.
 			switch {
 			case moved:
-				s.cold.AccountChanged++
-				s.resent += in.TotalTokens - in.CacheReadTokens
-				t.resent += in.TotalTokens - in.CacheReadTokens
-			case at.Sub(st.lastAt) > idleGap:
-				s.cold.IdleGap++
+				s.Cold.AccountChanged++
+				s.Resent += in.TotalTokens - in.CacheReadTokens
+				day.ResentTokens += in.TotalTokens - in.CacheReadTokens
+			case at.Sub(st.LastAt) > idleGap:
+				s.Cold.IdleGap++
 			default:
-				s.cold.Unexplained++
+				s.Cold.Unexplained++
 			}
 		}
 	}
-	st.lastAuth, st.lastAt, st.lastInput = record.AuthID, at, in.TotalTokens
-	st.requests++
+	st.LastAuth, st.LastAt, st.LastInput = record.AuthID, at, in.TotalTokens
+	st.Requests++
+}
+
+func dateOf(at time.Time) string { return at.UTC().Format("2006-01-02") }
+
+func (t *Tracker) dayLocked(date, authID string) *dayAccount {
+	accounts := t.days[date]
+	if accounts == nil {
+		accounts = make(map[string]*dayAccount)
+		t.days[date] = accounts
+	}
+	day := accounts[authID]
+	if day == nil {
+		day = &dayAccount{}
+		accounts[authID] = day
+	}
+	return day
 }
 
 // evictLocked drops quiet conversations, then the least recently active one
@@ -306,12 +359,12 @@ func (t *Tracker) evictLocked(now time.Time) {
 	var oldestID string
 	var oldest time.Time
 	for id, s := range t.sessions {
-		if now.Sub(s.lastAt) > sessionTTL {
+		if now.Sub(s.LastAt) > sessionTTL {
 			delete(t.sessions, id)
 			continue
 		}
-		if oldestID == "" || s.lastAt.Before(oldest) {
-			oldestID, oldest = id, s.lastAt
+		if oldestID == "" || s.LastAt.Before(oldest) {
+			oldestID, oldest = id, s.LastAt
 		}
 	}
 	if len(t.sessions) >= maxSessions && oldestID != "" {
@@ -319,34 +372,92 @@ func (t *Tracker) evictLocked(now time.Time) {
 	}
 }
 
-// Report builds the cache-health picture with the limit most recently active
-// conversations (all of them when limit is not positive).
-func (t *Tracker) Report(now time.Time, limit int) Report {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	report := Report{
-		GeneratedAt:   now.UTC(),
-		Since:         t.since,
-		Total:         t.total.withRate(),
-		Moves:         t.moves,
-		ResentTokens:  t.resent,
-		Accounts:      []AccountReport{},
-		Conversations: []ConversationReport{},
-		Findings:      []Finding{},
+// Report builds the cache-health picture for the last days UTC days ending
+// today (at least 1, at most maxReportDays), with the limit most recently
+// active conversations (all held ones when limit is not positive). Days no
+// longer in memory are read from the KV store.
+func (t *Tracker) Report(ctx context.Context, now time.Time, limit, days int) Report {
+	if days < 1 {
+		days = 1
 	}
+	if days > maxReportDays {
+		days = maxReportDays
+	}
+	dates := make([]string, 0, days)
+	for i := days - 1; i >= 0; i-- {
+		dates = append(dates, dateOf(now.AddDate(0, 0, -i)))
+	}
+
+	t.mu.Lock()
+	byDate := make(map[string]map[string]dayAccount, len(dates))
+	var missing []string
+	for _, date := range dates {
+		held, ok := t.days[date]
+		if !ok {
+			missing = append(missing, date)
+			continue
+		}
+		copied := make(map[string]dayAccount, len(held))
+		for id, day := range held {
+			copied[id] = *day
+		}
+		byDate[date] = copied
+	}
+	hours := make(map[string]Totals, len(t.accounts))
+	identity := make(map[string]account, len(t.accounts))
 	currentMinute := now.Unix() / 60
-	for _, acct := range t.accounts {
+	for id, acct := range t.accounts {
 		var hour Totals
 		for _, b := range acct.buckets {
 			if b.minute > currentMinute-hourBuckets && b.minute <= currentMinute {
 				hour.add(b.totals)
 			}
 		}
-		report.Accounts = append(report.Accounts, AccountReport{
-			AuthID: acct.authID, AuthIndex: acct.authIndex, Provider: acct.provider,
-			Total: acct.total.withRate(), LastHour: hour.withRate(),
-		})
+		hours[id] = hour
+		identity[id] = account{authID: acct.authID, authIndex: acct.authIndex, provider: acct.provider}
 	}
+	sessions := make([]session, 0, len(t.sessions))
+	for _, s := range t.sessions {
+		sessions = append(sessions, *s)
+	}
+	t.mu.Unlock()
+
+	persisted := loadDays(ctx, missing, byDate)
+
+	report := Report{
+		GeneratedAt:   now.UTC(),
+		FromDate:      dates[0],
+		ToDate:        dates[len(dates)-1],
+		Persisted:     persisted,
+		Accounts:      []AccountReport{},
+		Conversations: []ConversationReport{},
+		Findings:      []Finding{},
+	}
+	accounts := make(map[string]*AccountReport)
+	for _, date := range dates {
+		for id, day := range byDate[date] {
+			acct := accounts[id]
+			if acct == nil {
+				acct = &AccountReport{AuthID: id, Days: []DayTotals{}}
+				accounts[id] = acct
+			}
+			acct.AuthIndex, acct.Provider = day.AuthIndex, day.Provider
+			acct.Total.add(day.Totals)
+			acct.Days = append(acct.Days, DayTotals{Date: date, Totals: day.Totals.withRate(), Moves: day.Moves, ResentTokens: day.ResentTokens})
+			report.Total.add(day.Totals)
+			report.Moves += day.Moves
+			report.ResentTokens += day.ResentTokens
+		}
+	}
+	for id, acct := range accounts {
+		acct.Total = acct.Total.withRate()
+		acct.LastHour = hours[id].withRate()
+		if known, ok := identity[id]; ok && acct.AuthIndex == "" {
+			acct.AuthIndex, acct.Provider = known.authIndex, known.provider
+		}
+		report.Accounts = append(report.Accounts, *acct)
+	}
+	report.Total = report.Total.withRate()
 	sort.Slice(report.Accounts, func(i, j int) bool {
 		if report.Accounts[i].Provider != report.Accounts[j].Provider {
 			return report.Accounts[i].Provider < report.Accounts[j].Provider
@@ -354,36 +465,32 @@ func (t *Tracker) Report(now time.Time, limit int) Report {
 		return report.Accounts[i].AuthID < report.Accounts[j].AuthID
 	})
 
-	sessions := make([]*session, 0, len(t.sessions))
-	for _, s := range t.sessions {
-		sessions = append(sessions, s)
-	}
 	sort.Slice(sessions, func(i, j int) bool {
-		if !sessions[i].lastAt.Equal(sessions[j].lastAt) {
-			return sessions[i].lastAt.After(sessions[j].lastAt)
+		if !sessions[i].LastAt.Equal(sessions[j].LastAt) {
+			return sessions[i].LastAt.After(sessions[j].LastAt)
 		}
-		return sessions[i].id < sessions[j].id
+		return sessions[i].ID < sessions[j].ID
 	})
 	for i, s := range sessions {
 		conv := ConversationReport{
-			SessionID: s.id, Provider: s.provider, StartedAt: s.startedAt.UTC(), LastAt: s.lastAt.UTC(),
-			Accounts: append([]string(nil), s.accounts...), Moves: s.moves, ResentTokens: s.resent,
-			Compactions: s.compactions, Cold: s.cold, Total: s.total.withRate(),
-			CacheReporting: reporting(s.total), Verdict: VerdictHealthy,
+			SessionID: s.ID, Provider: s.Provider, StartedAt: s.StartedAt.UTC(), LastAt: s.LastAt.UTC(),
+			Accounts: append([]string(nil), s.Accounts...), Moves: s.Moves, ResentTokens: s.Resent,
+			Compactions: s.Compactions, Cold: s.Cold, Total: s.Total.withRate(),
+			CacheReporting: reporting(s.Total), Verdict: VerdictHealthy,
 		}
-		for model := range s.models {
+		for model := range s.Models {
 			conv.Models = append(conv.Models, model)
 		}
 		sort.Strings(conv.Models)
 		switch {
 		// Only a provider that reports cache writes can show a rewrite.
-		case conv.CacheReporting == ReportingReadWrite && s.cold.Unexplained >= 2:
+		case conv.CacheReporting == ReportingReadWrite && s.Cold.Unexplained >= 2:
 			conv.Verdict = VerdictRewriting
 			report.Findings = append(report.Findings, Finding{
-				Severity: "warning", Code: "cache_rewriting", SessionID: s.id,
+				Severity: "warning", Code: "cache_rewriting", SessionID: s.ID,
 				Message: "This conversation kept writing its prompt to cache instead of reading it, on the same account and without long pauses. Session affinity or caching is not holding for it.",
 			})
-		case s.moves > 0:
+		case s.Moves > 0:
 			conv.Verdict = VerdictMoved
 		}
 		if limit <= 0 || i < limit {

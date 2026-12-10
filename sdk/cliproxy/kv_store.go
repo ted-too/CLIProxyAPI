@@ -1,7 +1,10 @@
 package cliproxy
 
 import (
+	"context"
+
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/cache"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/cachehealth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/kvstore"
@@ -39,5 +42,7 @@ func (s *Service) shutdownKVStore() error {
 		return nil
 	}
 	s.kvStoreManaged.Store(false)
+	// Last chance to write cache tallies before the store closes.
+	cachehealth.Default().Flush(context.Background())
 	return kvstore.ShutdownLocal()
 }

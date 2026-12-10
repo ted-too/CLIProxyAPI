@@ -45,7 +45,7 @@ func TestHealthyConversationReadsItsCache(t *testing.T) {
 		claudeTurn("s1", "a", "claude-opus-5-5", start.Add(time.Minute), 100, 20000, 3000),
 		claudeTurn("s1", "a", "claude-opus-5-5", start.Add(2*time.Minute), 100, 23000, 2000),
 	)
-	report := tracker.Report(start.Add(3*time.Minute), 0)
+	report := tracker.Report(context.Background(), start.Add(3*time.Minute), 0, 2)
 	conv := conversation(t, report, "s1")
 	if conv.Verdict != VerdictHealthy || conv.Moves != 0 || conv.Cold != (ColdRequests{}) || conv.CacheReporting != ReportingReadWrite {
 		t.Fatalf("conversation %+v", conv)
@@ -73,7 +73,7 @@ func TestAccountMoveIsCountedWithItsCost(t *testing.T) {
 		claudeTurn("s1", "b", "claude-opus-5-5", start.Add(2*time.Minute), 100, 0, 54000),
 		claudeTurn("s1", "b", "claude-opus-5-5", start.Add(3*time.Minute), 100, 54000, 1000),
 	)
-	report := tracker.Report(start.Add(4*time.Minute), 0)
+	report := tracker.Report(context.Background(), start.Add(4*time.Minute), 0, 2)
 	conv := conversation(t, report, "s1")
 	if conv.Verdict != VerdictMoved || conv.Moves != 1 || conv.Cold.AccountChanged != 1 || conv.Cold.Unexplained != 0 || conv.ResentTokens != 54100 {
 		t.Fatalf("conversation %+v", conv)
@@ -93,7 +93,7 @@ func TestRepeatedUnexplainedColdTurnsRaiseAWarning(t *testing.T) {
 		// Same account, a minute apart, and the whole prompt is written again.
 		feedAll(tracker, claudeTurn("s1", "a", "claude-opus-5-5", start.Add(time.Duration(i)*time.Minute), 100, 0, 30000+int64(i)*2000))
 	}
-	report := tracker.Report(start.Add(5*time.Minute), 0)
+	report := tracker.Report(context.Background(), start.Add(5*time.Minute), 0, 2)
 	conv := conversation(t, report, "s1")
 	if conv.Verdict != VerdictRewriting || conv.Cold.Unexplained != 3 {
 		t.Fatalf("conversation %+v", conv)
@@ -123,7 +123,7 @@ func TestExpectedColdTurnsAreNotFaults(t *testing.T) {
 		claudeTurn("tiny", "a", "claude-opus-5-5", start, 900, 0, 0),
 		claudeTurn("tiny", "a", "claude-opus-5-5", start.Add(time.Minute), 1200, 0, 0),
 	)
-	report := tracker.Report(start.Add(5*time.Hour), 0)
+	report := tracker.Report(context.Background(), start.Add(5*time.Hour), 0, 2)
 	if conv := conversation(t, report, "idle"); conv.Verdict != VerdictHealthy || conv.Cold.IdleGap != 2 || conv.Cold.Unexplained != 0 {
 		t.Fatalf("idle %+v", conv)
 	}
@@ -155,7 +155,7 @@ func TestProvidersWithoutCacheWritesGetNoRewriteVerdict(t *testing.T) {
 		}
 	}
 	feedAll(tracker, turn(0, 0), turn(1, 0), turn(2, 0), turn(3, 30000))
-	conv := conversation(t, tracker.Report(start.Add(4*time.Minute), 0), "gem")
+	conv := conversation(t, tracker.Report(context.Background(), start.Add(4*time.Minute), 0, 2), "gem")
 	if conv.Verdict != VerdictHealthy || conv.CacheReporting != ReportingReadOnly || conv.Total.CacheReadTokens != 30000 || conv.Total.InputTokens != 160000 {
 		t.Fatalf("conversation %+v", conv)
 	}
@@ -167,7 +167,7 @@ func TestSkipsFailuresAndRollsTheHourWindow(t *testing.T) {
 	failed.Failed = true
 	noSession := claudeTurn("", "a", "claude-opus-5-5", start, 100, 0, 30000)
 	feedAll(tracker, failed, noSession, claudeTurn("s2", "a", "claude-opus-5-5", start.Add(90*time.Minute), 100, 0, 10000))
-	report := tracker.Report(start.Add(91*time.Minute), 0)
+	report := tracker.Report(context.Background(), start.Add(91*time.Minute), 0, 2)
 	if len(report.Conversations) != 1 || report.Total.Requests != 2 {
 		t.Fatalf("report %+v", report)
 	}
@@ -178,7 +178,7 @@ func TestSkipsFailuresAndRollsTheHourWindow(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		feedAll(tracker, claudeTurn(fmt.Sprintf("n%d", i), "a", "m", start.Add(time.Duration(100+i)*time.Minute), 100, 0, 5000))
 	}
-	limited := tracker.Report(start.Add(2*time.Hour), 2)
+	limited := tracker.Report(context.Background(), start.Add(2*time.Hour), 2, 2)
 	if len(limited.Conversations) != 2 || limited.Conversations[0].SessionID != "n4" || limited.Conversations[1].SessionID != "n3" {
 		t.Fatalf("limited %+v", limited.Conversations)
 	}

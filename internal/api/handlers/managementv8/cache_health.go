@@ -10,18 +10,24 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/cachehealth"
 )
 
-const defaultCacheConversations = 50
+const (
+	defaultCacheConversations = 50
+	defaultCacheDays          = 7
+)
 
 // GetCacheHealth returns prompt-cache tallies per credential and per
-// conversation since the proxy started: how much input was read from cache,
-// written to it, or sent uncached; which conversations changed account and
-// what that cost; and findings where a conversation keeps rewriting its cache.
+// conversation: how much input was read from cache, written to it, or sent
+// uncached; which conversations changed account and what that cost; and
+// findings where a conversation keeps rewriting its cache.
 //
 // Query parameters:
+//   - days: how many UTC days of per-credential history to cover, ending
+//     today (default 7, maximum 90).
 //   - limit: how many of the most recently active conversations to return
-//     (default 50, 0 for all).
+//     (default 50, 0 for all held).
 //
-// The tallies are held in memory and start again when the proxy restarts.
+// Daily tallies and conversation state are kept in the KV store, so they
+// survive a restart; "persisted" is false when no KV store is available.
 func (h *Handler) GetCacheHealth(c *gin.Context) {
 	limit := defaultCacheConversations
 	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
@@ -32,7 +38,16 @@ func (h *Handler) GetCacheHealth(c *gin.Context) {
 		}
 		limit = parsed
 	}
-	report := cachehealth.Default().Report(time.Now(), limit)
+	days := defaultCacheDays
+	if raw := strings.TrimSpace(c.Query("days")); raw != "" {
+		parsed, errParse := strconv.Atoi(raw)
+		if errParse != nil || parsed < 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "days must be a positive integer"})
+			return
+		}
+		days = parsed
+	}
+	report := cachehealth.Default().Report(c.Request.Context(), time.Now(), limit, days)
 	if h != nil && h.authManager != nil {
 		labels := make(map[string]string)
 		for _, auth := range h.authManager.List() {

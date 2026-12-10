@@ -117,6 +117,8 @@ func (s *Service) Run(ctx context.Context) error {
 			return s.cfg
 		})
 		quota.Default().Start(ctx)
+		// Cache tallies are restored from, and periodically written to, the KV store.
+		cachehealth.Default().Start(ctx)
 		log.Infof("quota tracker started (on-demand reads, at most one per account every %s)", quota.DefaultInterval)
 	}
 
