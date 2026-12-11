@@ -259,26 +259,44 @@ Tallies live in the KV store: one value per UTC day (90-day TTL) and the 200
 most recent conversations (7-day TTL), written every 15 minutes when changed
 and on shutdown.
 
-The tracker also learns how long each provider keeps a prompt cached. A
-conversation is worth sending back to its account only while its prompt is
-still cached there; after that it can go wherever a new one would. Every turn
-that comes back on the same account, with a prompt that could have been
-cached, is counted under how long the conversation had been quiet and whether
-it read its prompt from cache. The lifetime is the longest pause that still
-comes back warm, known once a longer pause has been seen to come back cold
-(at least 5 turns each, 70% warm and 30% warm as the lines). It replaces the
-fixed hour in "a session seen recently goes back to the credential that
-served it". Cache writes are also counted by the lifetime the provider named,
-where it names one. The cache report serves both as `cache_lifetimes[]`:
-`provider`, `seconds`, `known`, `gaps[]` (`up_to_seconds`, `warm`, `cold`)
-and `written_seconds`.
+The tracker also works out how long a conversation's prompt stays cached. A
+conversation is worth keeping on its account only while its prompt is still
+cached there; after that it can go wherever a new one would. The lifetime
+differs by model, and for some providers by conversation, so it is found in
+two ways.
 
-Session affinity itself still holds a conversation for
-`routing.session-affinity-ttl` (one hour on edge-1) whatever the cache does.
-Lowering that to the learned lifetime is what lets a conversation whose cache
-has lapsed be routed afresh; it is a setting, and has not been changed.
+A provider that names the lifetime it writes with (Claude: five minutes or an
+hour, set by each request) has said it outright. A conversation is given the
+longest lifetime that at least half of its own cache writes were made with,
+counted since its last compaction.
 
-Code: `internal/cachehealth/lifetime.go`.
+For the rest it is learned per model. Every turn that comes back on the same
+account, with a prompt that could have been cached, is counted under how long
+the conversation had been quiet and whether it read its prompt from cache. A
+pause length speaks once it has 5 turns: warm at 70% read from cache, cold at
+30%. The lifetime is the upper end of the shortest pause length shown cold,
+so a pause between the last one seen warm and the first one seen cold still
+counts as warm. It is known only when a shorter pause has been seen warm
+(which shows the model reports cache reads at all) and the longer pauses are
+cold too. Cold turns at one pause length and warm ones at a longer mean the
+model's conversations do not share a lifetime, and none is taken.
+
+The lifetime is used in two places. "A session seen recently goes back to the
+credential that served it" uses it in place of a fixed hour. And every 30
+seconds the tracker lets go each conversation that has been quiet for longer
+than its known lifetime: its session-affinity binding is dropped, so its next
+request is routed like a new conversation's. Nothing steers it away from the
+account it was on. Where no lifetime is known, `routing.session-affinity-ttl`
+(one hour on edge-1) decides as before. The log line is `cache: a
+conversation quiet past its cache lifetime is routed afresh by its next
+request`.
+
+The cache report serves the evidence as `cache_lifetimes[]`: `provider`,
+`model`, `seconds`, `known`, `gaps[]` (`up_to_seconds`, `warm`, `cold`) and
+`written_seconds`. The activity report gives each conversation its
+`cache_seconds` when known.
+
+Code: `internal/cachehealth/lifetime.go`, `internal/cachehealth/lapse.go`.
 
 ### Recent problems
 

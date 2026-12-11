@@ -40,12 +40,16 @@ func (t *Tracker) Start(ctx context.Context) {
 		go func() {
 			ticker := time.NewTicker(flushInterval)
 			defer ticker.Stop()
+			lapse := time.NewTicker(lapseInterval)
+			defer lapse.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
 					t.Flush(ctx)
+				case <-lapse.C:
+					t.ReleaseLapsed(t.now())
 				}
 			}
 		}()

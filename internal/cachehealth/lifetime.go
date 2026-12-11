@@ -12,16 +12,20 @@ import (
 // A conversation is worth keeping on its account while its prompt is still
 // in the provider's cache there. Once the cache has lapsed, sending it back
 // buys nothing and it can go wherever routing would put a new one. So the
-// question is how long a provider keeps a prompt cached, and providers
-// differ: some say what lifetime they wrote with, some say nothing.
+// question is how long a prompt stays cached, and the answer differs by
+// model and even by conversation: one model of a provider drops a prompt
+// within minutes while its sibling keeps one for half an hour, and some
+// clients ask for an hour where others take the default five minutes.
 //
-// What every provider does report is whether a turn read its prompt from
-// cache. Counting that against how long the conversation had been quiet
-// gives the lifetime as it is in practice: the pause up to which turns still
-// come back warm. It is learned per provider from ordinary traffic, with no
-// probing, and it follows the provider if the lifetime changes.
+// Two things answer it. A provider that names the lifetime it writes with
+// has said it outright, so a conversation is given the lifetime most of its
+// own writes were made with. For the rest, every provider reports whether a
+// turn read its prompt from cache, and counting that against how long the
+// conversation had been quiet gives the lifetime as it is in practice. That
+// is learned per model from ordinary traffic, with no probing, and it
+// follows the provider if the lifetime changes.
 const (
-	keyLifetimes = "cachehealth:v1:lifetimes"
+	keyLifetimes = "cachehealth:v2:lifetimes"
 	lifetimesTTL = 30 * 24 * time.Hour
 	// minGapSamples is how many turns a pause length needs before it says
 	// anything.
@@ -37,7 +41,7 @@ const (
 // gapBounds are the upper ends of the pause lengths turns are counted
 // under. A last, open-ended tally takes anything longer.
 var gapBounds = []time.Duration{
-	time.Minute, 3 * time.Minute, 5 * time.Minute, 10 * time.Minute, 20 * time.Minute,
+	time.Minute, 2 * time.Minute, 3 * time.Minute, 5 * time.Minute, 10 * time.Minute, 20 * time.Minute,
 	30 * time.Minute, 45 * time.Minute, time.Hour, 2 * time.Hour, 6 * time.Hour,
 }
 
@@ -48,15 +52,24 @@ type gapTally struct {
 	Cold int64 `json:"cold"`
 }
 
-// lifetimeEvidence is what one provider's traffic has shown.
+func (g gapTally) speaks() bool { return g.Warm+g.Cold >= minGapSamples }
+
+func (g gapTally) share() float64 { return float64(g.Warm) / float64(g.Warm+g.Cold) }
+
+// lifeKey names what a lifetime is learned for: caches are per model.
+type lifeKey struct{ provider, model string }
+
+// lifetimeEvidence is what one model's traffic has shown.
 type lifetimeEvidence struct {
-	Gaps []gapTally `json:"gaps"`
+	Provider string     `json:"provider"`
+	Model    string     `json:"model"`
+	Gaps     []gapTally `json:"gaps"`
 	// Written is cache-write tokens by the lifetime, in seconds, the
 	// provider said it wrote them with, for providers that say.
 	Written map[int64]int64 `json:"written,omitempty"`
 }
 
-// GapReport is one pause length in a provider's evidence.
+// GapReport is one pause length in a model's evidence.
 type GapReport struct {
 	// UpToSeconds is the longest pause counted here; 0 means any longer one.
 	UpToSeconds int64 `json:"up_to_seconds"`
@@ -64,25 +77,28 @@ type GapReport struct {
 	Cold        int64 `json:"cold"`
 }
 
-// LifetimeReport is how long one provider keeps a prompt cached, as learned.
+// LifetimeReport is how long one model's prompts stay cached, as learned.
 type LifetimeReport struct {
 	Provider string `json:"provider"`
-	// Seconds is the pause up to which a conversation still comes back warm.
-	// Known is false until traffic has shown both a pause that stays warm
-	// and a longer one that does not.
+	Model    string `json:"model"`
+	// Seconds is the pause past which a conversation comes back cold. Known
+	// is false until traffic has shown both a pause that stays warm and a
+	// longer one that does not; conversations are then kept for warmWindow.
 	Seconds int64       `json:"seconds"`
 	Known   bool        `json:"known"`
 	Gaps    []GapReport `json:"gaps"`
 	// WrittenSeconds is cache-write tokens by the lifetime the provider
-	// reported, in seconds.
+	// reported, in seconds. Where it is given, each conversation goes by its
+	// own writes and Seconds is only what the pauses showed.
 	WrittenSeconds map[int64]int64 `json:"written_seconds,omitempty"`
 }
 
-func (t *Tracker) evidenceLocked(provider string) *lifetimeEvidence {
-	ev := t.lifetimes[provider]
+func (t *Tracker) evidenceLocked(provider, model string) *lifetimeEvidence {
+	key := lifeKey{provider, model}
+	ev := t.lifetimes[key]
 	if ev == nil {
-		ev = &lifetimeEvidence{}
-		t.lifetimes[provider] = ev
+		ev = &lifetimeEvidence{Provider: provider, Model: model}
+		t.lifetimes[key] = ev
 	}
 	if len(ev.Gaps) != len(gapBounds)+1 {
 		gaps := make([]gapTally, len(gapBounds)+1)
@@ -93,11 +109,11 @@ func (t *Tracker) evidenceLocked(provider string) *lifetimeEvidence {
 }
 
 // noteGapLocked counts one turn that came back after gap. Callers hold t.mu.
-func (t *Tracker) noteGapLocked(provider string, gap time.Duration, warm bool) {
+func (t *Tracker) noteGapLocked(provider, model string, gap time.Duration, warm bool) {
 	if provider == "" || gap < 0 {
 		return
 	}
-	ev := t.evidenceLocked(provider)
+	ev := t.evidenceLocked(provider, model)
 	tally := &ev.Gaps[sort.Search(len(gapBounds), func(i int) bool { return gap <= gapBounds[i] })]
 	if warm {
 		tally.Warm++
@@ -110,9 +126,10 @@ func (t *Tracker) noteGapLocked(provider string, gap time.Duration, warm bool) {
 	t.dirtyLifetimes = true
 }
 
-// noteWrittenLocked counts cache writes by the lifetime the provider named.
-// Callers hold t.mu.
-func (t *Tracker) noteWrittenLocked(provider string, detail usage.Detail) {
+// writtenBy returns a request's cache writes by the lifetime, in seconds,
+// the provider named for them. It is empty for a provider that names none.
+func writtenBy(detail usage.Detail) map[int64]int64 {
+	var written map[int64]int64
 	for _, class := range []struct {
 		tokens *int64
 		life   time.Duration
@@ -122,52 +139,121 @@ func (t *Tracker) noteWrittenLocked(provider string, detail usage.Detail) {
 		{detail.CacheCreation1hTokens, time.Hour},
 		{detail.CacheCreation12hTokens, 12 * time.Hour},
 	} {
-		if class.tokens == nil || *class.tokens <= 0 || provider == "" {
+		if class.tokens == nil || *class.tokens <= 0 {
 			continue
 		}
-		ev := t.evidenceLocked(provider)
-		if ev.Written == nil {
-			ev.Written = make(map[int64]int64)
+		if written == nil {
+			written = make(map[int64]int64)
 		}
-		ev.Written[int64(class.life/time.Second)] += *class.tokens
-		t.dirtyLifetimes = true
+		written[int64(class.life/time.Second)] += *class.tokens
 	}
+	return written
 }
 
-// lifetimeOf reads a provider's evidence: the longest pause that still comes
-// back warm, known once a longer pause has been seen to come back cold.
-func lifetimeOf(ev *lifetimeEvidence) (time.Duration, bool) {
-	if ev == nil {
+// noteWrittenLocked counts a request's cache writes under its model, and
+// under its conversation when it has one. Callers hold t.mu.
+func (t *Tracker) noteWrittenLocked(provider, model string, st *stream, written map[int64]int64) {
+	if len(written) == 0 || provider == "" {
+		return
+	}
+	ev := t.evidenceLocked(provider, model)
+	if ev.Written == nil {
+		ev.Written = make(map[int64]int64)
+	}
+	if st != nil && st.Written == nil {
+		st.Written = make(map[int64]int64)
+	}
+	for life, tokens := range written {
+		ev.Written[life] += tokens
+		if st != nil {
+			st.Written[life] += tokens
+		}
+	}
+	t.dirtyLifetimes = true
+}
+
+// writtenLifetime reads a conversation's own cache writes: the longest
+// lifetime that at least half of them were made with. A turn counts as warm
+// when it reads half its previous prompt from cache, so that is how long
+// the conversation stays warm.
+func writtenLifetime(written map[int64]int64) (time.Duration, bool) {
+	var total int64
+	lives := make([]int64, 0, len(written))
+	for life, tokens := range written {
+		total += tokens
+		lives = append(lives, life)
+	}
+	if total <= 0 {
 		return 0, false
 	}
-	var warmUpTo time.Duration
-	for i, tally := range ev.Gaps {
-		samples := tally.Warm + tally.Cold
-		if samples < minGapSamples {
-			continue
-		}
-		share := float64(tally.Warm) / float64(samples)
-		switch {
-		case share >= warmShare && i < len(gapBounds):
-			warmUpTo = gapBounds[i]
-		case share <= coldShare:
-			return warmUpTo, warmUpTo > 0
+	sort.Slice(lives, func(i, j int) bool { return lives[i] > lives[j] })
+	var atLeast int64
+	for _, life := range lives {
+		atLeast += written[life]
+		if atLeast*2 >= total {
+			return time.Duration(life) * time.Second, true
 		}
 	}
 	return 0, false
 }
 
-// warmWindowLocked is how long after its last request a conversation of the
-// provider can still find its prompt in cache: what traffic has shown, or
-// warmWindow until it has shown anything. Callers hold t.mu.
-func (t *Tracker) warmWindowLocked(provider string) time.Duration {
-	if life, known := lifetimeOf(t.lifetimes[provider]); known {
-		return life
+// lifetimeOf reads a model's evidence: the pause past which turns come back
+// cold. It is the upper end of the shortest pause length shown cold, so a
+// pause between the last one seen warm and the first one seen cold still
+// counts as warm: sending a conversation back to a cold cache costs
+// nothing, and sending it away from a warm one costs its whole prompt.
+//
+// A pause length only counts as cold when the longer ones are cold with it.
+// Where they are not, the model's conversations do not share one lifetime
+// and the pauses cannot say which a conversation has. And it is known only
+// once a shorter pause has been seen to stay warm, which is what shows the
+// provider reports cache reads at all.
+func lifetimeOf(ev *lifetimeEvidence) (time.Duration, bool) {
+	if ev == nil {
+		return 0, false
 	}
-	return warmWindow
+	// longer[i] is every turn that paused at least as long as tally i.
+	longer := make([]gapTally, len(ev.Gaps))
+	var sum gapTally
+	for i := len(ev.Gaps) - 1; i >= 0; i-- {
+		sum.Warm, sum.Cold = sum.Warm+ev.Gaps[i].Warm, sum.Cold+ev.Gaps[i].Cold
+		longer[i] = sum
+	}
+	seenWarm := false
+	for i, tally := range ev.Gaps {
+		if !tally.speaks() {
+			continue
+		}
+		switch {
+		case tally.share() >= warmShare:
+			seenWarm = true
+		case tally.share() <= coldShare && longer[i].share() <= coldShare:
+			if !seenWarm {
+				return 0, false
+			}
+			return gapBounds[min(i, len(gapBounds)-1)], true
+		}
+	}
+	return 0, false
 }
 
-// Lifetimes reports what has been learned, by provider.
+// windowLocked is how long after its last request one model's stream of a
+// conversation can still find its prompt in cache: the lifetime its own
+// writes were made with, else what the model's traffic has shown, else
+// warmWindow. known is false for the last. Callers hold t.mu.
+func (t *Tracker) windowLocked(provider, model string, st *stream) (window time.Duration, known bool) {
+	if st != nil {
+		if life, named := writtenLifetime(st.Written); named {
+			return life, true
+		}
+	}
+	if life, learned := lifetimeOf(t.lifetimes[lifeKey{provider, model}]); learned {
+		return life, true
+	}
+	return warmWindow, false
+}
+
+// Lifetimes reports what has been learned, by provider and model.
 func (t *Tracker) Lifetimes() []LifetimeReport {
 	out := []LifetimeReport{}
 	if t == nil {
@@ -175,9 +261,9 @@ func (t *Tracker) Lifetimes() []LifetimeReport {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for provider, ev := range t.lifetimes {
+	for _, ev := range t.lifetimes {
 		life, known := lifetimeOf(ev)
-		report := LifetimeReport{Provider: provider, Seconds: int64(life / time.Second), Known: known, Gaps: []GapReport{}}
+		report := LifetimeReport{Provider: ev.Provider, Model: ev.Model, Seconds: int64(life / time.Second), Known: known, Gaps: []GapReport{}}
 		for i, tally := range ev.Gaps {
 			if tally.Warm+tally.Cold == 0 {
 				continue
@@ -196,7 +282,12 @@ func (t *Tracker) Lifetimes() []LifetimeReport {
 		}
 		out = append(out, report)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Provider < out[j].Provider })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Provider != out[j].Provider {
+			return out[i].Provider < out[j].Provider
+		}
+		return out[i].Model < out[j].Model
+	})
 	return out
 }
 
@@ -207,16 +298,16 @@ func (t *Tracker) flushLifetimes(ctx context.Context) {
 		t.mu.Unlock()
 		return
 	}
-	state := make(map[string]lifetimeEvidence, len(t.lifetimes))
-	for provider, ev := range t.lifetimes {
-		copied := lifetimeEvidence{Gaps: append([]gapTally(nil), ev.Gaps...)}
+	state := make([]lifetimeEvidence, 0, len(t.lifetimes))
+	for _, ev := range t.lifetimes {
+		copied := lifetimeEvidence{Provider: ev.Provider, Model: ev.Model, Gaps: append([]gapTally(nil), ev.Gaps...)}
 		if len(ev.Written) > 0 {
 			copied.Written = make(map[int64]int64, len(ev.Written))
 			for life, tokens := range ev.Written {
 				copied.Written[life] = tokens
 			}
 		}
-		state[provider] = copied
+		state = append(state, copied)
 	}
 	t.dirtyLifetimes = false
 	t.mu.Unlock()
@@ -229,16 +320,17 @@ func (t *Tracker) flushLifetimes(ctx context.Context) {
 
 // restoreLifetimes loads the evidence gathered before the last shutdown.
 func (t *Tracker) restoreLifetimes(ctx context.Context) {
-	var state map[string]lifetimeEvidence
+	var state []lifetimeEvidence
 	if _, found := kvstore.KVGetJSONBestEffort(ctx, keyLifetimes, &state); !found {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for provider, ev := range state {
-		if _, held := t.lifetimes[provider]; !held {
+	for _, ev := range state {
+		key := lifeKey{ev.Provider, ev.Model}
+		if _, held := t.lifetimes[key]; !held && ev.Provider != "" {
 			copied := ev
-			t.lifetimes[provider] = &copied
+			t.lifetimes[key] = &copied
 		}
 	}
 }

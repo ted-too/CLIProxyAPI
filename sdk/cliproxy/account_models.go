@@ -101,6 +101,7 @@ func reportedModelInfo(reported quota.Model, template *ModelInfo, provider strin
 func (s *Service) bindQuotaRouting() {
 	quota.Default().OnModelsChanged(s.reregisterProviderModels)
 	quota.Default().BindRouting(registry.GetGlobalRegistry().ClientSupportsModel, s.releaseConversation)
+	cachehealth.Default().OnLapse(s.freeConversation)
 }
 
 // reregisterProviderModels redoes model registration for every credential of
@@ -117,6 +118,23 @@ func (s *Service) reregisterProviderModels(provider string) {
 		s.refreshModelRegistrationForAuth(auth)
 	}
 	log.Infof("model registration redone for %s from the model lists its accounts report", provider)
+}
+
+// freeConversation drops the binding of a conversation whose cache has
+// lapsed. Unlike a release it steers the conversation nowhere: its next
+// request is routed like a new conversation's, back to the same credential
+// if that is where new work goes.
+func (s *Service) freeConversation(sessionID string) {
+	if s == nil || s.coreManager == nil {
+		return
+	}
+	normalized := cliproxysession.NormalizeExplicitID(sessionID)
+	if normalized == "" {
+		return
+	}
+	if result := s.coreManager.InvalidateSessionAffinity(normalized); result.Removed > 0 {
+		log.Infof("cache: a conversation quiet past its cache lifetime is routed afresh by its next request (session=%.12s)", normalized)
+	}
 }
 
 // releaseConversation drops a conversation's binding to its credential, as

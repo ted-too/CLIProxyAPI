@@ -3,77 +3,181 @@ package cachehealth
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
-
-	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
 
-func TestCacheLifetimeIsLearnedFromHowTurnsComeBack(t *testing.T) {
+// comesBack feeds a tracker conversations on model that pause for gap
+// between two turns and then read their prompt from cache, or do not:
+// enough of them for that pause length to say something.
+func comesBack(tracker *Tracker, model string, gap time.Duration, warm bool) {
+	for i := 0; i < minGapSamples; i++ {
+		id := fmt.Sprintf("%s-%s-%d", model, gap, i)
+		read := int64(0)
+		if warm {
+			read = 20000
+		}
+		feedAll(tracker,
+			claudeTurn(id, "a", model, start, 100, 0, 20000),
+			claudeTurn(id, "a", model, start.Add(gap), 20100-read, read, 0),
+		)
+	}
+}
+
+// sentBack reports whether a conversation on model that has been quiet for
+// pause is still sent back to the account it was on.
+func sentBack(tracker *Tracker, model string, pause time.Duration) bool {
+	id := "quiet-" + model
+	feedAll(tracker, claudeTurn(id, "a", model, start.Add(3*time.Hour), 100, 0, 20000))
+	_, back := tracker.LastCredential(id, start.Add(3*time.Hour+pause))
+	return back
+}
+
+func TestCacheLifetimeIsLearnedForEachModel(t *testing.T) {
 	useLocalKV(t)
 	ctx := context.Background()
 	tracker := NewTracker()
-	// comesBack feeds conversations that pause for gap between two turns and
-	// then read their prompt from cache, or do not.
-	conversations := 0
-	comesBack := func(gap time.Duration, warm bool) {
-		for i := 0; i < minGapSamples; i++ {
-			conversations++
-			id := fmt.Sprintf("c%d", conversations)
-			read := int64(0)
-			if warm {
-				read = 20000
-			}
-			feedAll(tracker,
-				claudeTurn(id, "a", "claude-opus-5-5", start, 100, 0, 20000),
-				claudeTurn(id, "a", "claude-opus-5-5", start.Add(gap), 20100-read, read, 0),
-			)
-		}
+
+	// One model drops a prompt within minutes; its sibling on the same
+	// provider keeps one for half an hour.
+	comesBack(tracker, "fast", 30*time.Second, true)
+	comesBack(tracker, "fast", 150*time.Second, false)
+	comesBack(tracker, "fast", 8*time.Minute, false)
+	comesBack(tracker, "slow", 30*time.Second, true)
+	comesBack(tracker, "slow", 8*time.Minute, true)
+	comesBack(tracker, "slow", 25*time.Minute, true)
+
+	if sentBack(tracker, "fast", 4*time.Minute) {
+		t.Fatal("a conversation quiet past its model's cache lifetime was still sent back")
 	}
-	quiet := func(pause time.Duration) bool {
-		feedAll(tracker, claudeTurn("probe", "a", "claude-opus-5-5", start.Add(3*time.Hour), 100, 0, 20000))
-		_, back := tracker.LastCredential("probe", start.Add(3*time.Hour+pause))
-		return back
+	// Pauses of two to three minutes were the shortest seen cold, so one
+	// inside that range may still be warm and is not given up.
+	if !sentBack(tracker, "fast", 170*time.Second) {
+		t.Fatal("a conversation was given up inside the shortest pause length seen cold")
+	}
+	if !sentBack(tracker, "slow", 40*time.Minute) {
+		t.Fatal("one model's short lifetime was applied to its sibling")
 	}
 
-	// Until traffic shows otherwise a conversation is sent back for an hour.
-	comesBack(2*time.Minute, true)
-	comesBack(8*time.Minute, true)
-	if !quiet(30 * time.Minute) {
-		t.Fatal("with nothing learned, a conversation quiet for half an hour goes back to its account")
+	// Cold turns at one pause length and warm ones at a longer: the model's
+	// conversations do not share a lifetime, and the pauses name none.
+	comesBack(tracker, "mixed", 30*time.Second, true)
+	comesBack(tracker, "mixed", 8*time.Minute, false)
+	comesBack(tracker, "mixed", 25*time.Minute, true)
+	if !sentBack(tracker, "mixed", 40*time.Minute) {
+		t.Fatal("a lifetime was taken from pauses that disagree")
+	}
+	// A model never seen warm may only not be reporting its cache reads.
+	comesBack(tracker, "silent", 30*time.Second, false)
+	comesBack(tracker, "silent", 8*time.Minute, false)
+	if !sentBack(tracker, "silent", 40*time.Minute) {
+		t.Fatal("a lifetime was taken for a model never seen to read from cache")
 	}
 
-	// Pauses of 25 minutes come back cold: the cache lasts the ten minutes
-	// that were seen to work, and a conversation quiet for longer is free.
-	comesBack(25*time.Minute, false)
-	if quiet(30 * time.Minute) {
-		t.Fatal("a conversation quiet past the learned lifetime was still sent back")
-	}
-	if !quiet(4 * time.Minute) {
-		t.Fatal("a conversation quiet for less than the learned lifetime was not sent back")
-	}
-
-	// A provider that names the lifetime it writes with has that counted too.
-	hour := int64(5000)
-	record := claudeTurn("named", "a", "claude-opus-5-5", start, 100, 0, 5000)
-	record.Detail.CacheCreation1hTokens = &hour
-	tracker.HandleUsage(ctx, record)
 	tracker.Flush(ctx)
-
 	restarted := NewTracker()
 	restarted.Start(ctx)
-	lifetimes := restarted.Report(ctx, start.Add(4*time.Hour), 0, 1).CacheLifetimes
-	if len(lifetimes) != 1 || lifetimes[0].Provider != "claude" || !lifetimes[0].Known || lifetimes[0].Seconds != 600 || lifetimes[0].WrittenSeconds[3600] != 5000 {
-		t.Fatalf("lifetimes after a restart: %+v", lifetimes)
-	}
-	// A provider nobody has seen go cold stays unknown.
-	feedAll(restarted,
-		usage.Record{Provider: "antigravity", AuthID: "g", AuthIndex: "idx-g", Model: "gemini", SessionID: "g1", RequestedAt: start, Detail: usage.Detail{InputTokens: 20000, OutputTokens: 5}},
-		usage.Record{Provider: "antigravity", AuthID: "g", AuthIndex: "idx-g", Model: "gemini", SessionID: "g1", RequestedAt: start.Add(time.Minute), Detail: usage.Detail{InputTokens: 100, CacheReadTokens: 20000, OutputTokens: 5}},
-	)
-	for _, lifetime := range restarted.Lifetimes() {
-		if lifetime.Provider == "antigravity" && lifetime.Known {
-			t.Fatalf("a lifetime was claimed from one warm turn: %+v", lifetime)
+	known := map[string]int64{}
+	for _, lifetime := range restarted.Report(ctx, start.Add(4*time.Hour), 0, 1).CacheLifetimes {
+		if lifetime.Provider != "claude" {
+			t.Fatalf("lifetime for an unknown provider: %+v", lifetime)
 		}
+		if lifetime.Known {
+			known[lifetime.Model] = lifetime.Seconds
+		}
+	}
+	if len(known) != 1 || known["fast"] != 180 {
+		t.Fatalf("lifetimes known after a restart: %v, want only fast at 180s", known)
+	}
+}
+
+func TestAConversationGoesByTheLifetimeItsWritesName(t *testing.T) {
+	tracker := NewTracker()
+	// The model's pauses say ten minutes.
+	comesBack(tracker, "claude-opus-5-5", 30*time.Second, true)
+	comesBack(tracker, "claude-opus-5-5", 8*time.Minute, false)
+
+	at := start.Add(3 * time.Hour)
+	// writes is one turn that wrote fiveMin and hour tokens to cache under
+	// those two lifetimes.
+	writes := func(id string, at time.Time, fiveMin, hour int64) {
+		record := claudeTurn(id, "a", "claude-opus-5-5", at, 100, 0, fiveMin+hour)
+		record.Detail.CacheCreation5mTokens, record.Detail.CacheCreation1hTokens = &fiveMin, &hour
+		feedAll(tracker, record)
+	}
+	back := func(id string, pause time.Duration) bool {
+		_, ok := tracker.LastCredential(id, at.Add(pause))
+		return ok
+	}
+
+	writes("hour", at, 0, 20000)
+	if !back("hour", 40*time.Minute) {
+		t.Fatal("a conversation that writes its cache for an hour was given up after forty minutes")
+	}
+	if back("hour", 61*time.Minute) {
+		t.Fatal("a conversation was sent back after the lifetime its writes name")
+	}
+	writes("five", at, 20000, 0)
+	if back("five", 6*time.Minute) {
+		t.Fatal("a conversation that writes its cache for five minutes was sent back after six")
+	}
+	if !back("five", 4*time.Minute) {
+		t.Fatal("a conversation was given up inside the lifetime its writes name")
+	}
+	// It is as warm as most of its prompt: a long-lived head on a short-lived
+	// body is cold once the body is.
+	writes("head", at, 16000, 4000)
+	if back("head", 6*time.Minute) {
+		t.Fatal("a conversation was kept for the lifetime of a small part of its prompt")
+	}
+	// A compacted conversation starts a new prefix; what it wrote for the
+	// old one says nothing about it.
+	writes("compacted", at.Add(-time.Minute), 0, 30000)
+	writes("compacted", at, 6000, 0)
+	if back("compacted", 6*time.Minute) {
+		t.Fatal("a compacted conversation was kept for the lifetime of the prompt it dropped")
+	}
+}
+
+func TestAQuietConversationIsLetGoOnceItsCacheHasLapsed(t *testing.T) {
+	tracker := NewTracker()
+	comesBack(tracker, "fast", 30*time.Second, true)
+	comesBack(tracker, "fast", 150*time.Second, false)
+	var dropped []string
+	tracker.OnLapse(func(sessionID string) { dropped = append(dropped, sessionID) })
+
+	at := start.Add(3 * time.Hour)
+	letGo := func(id string, after time.Duration) bool {
+		return slices.Contains(tracker.ReleaseLapsed(at.Add(after)), id)
+	}
+	feedAll(tracker,
+		claudeTurn("known", "a", "fast", at, 100, 0, 20000),
+		claudeTurn("unknown", "a", "slow", at, 100, 0, 20000),
+	)
+	if live, _ := tracker.Conversation("known"); live.CacheSeconds != 180 {
+		t.Fatalf("cache lifetime shown for the conversation: %ds, want 180", live.CacheSeconds)
+	}
+
+	if letGo("known", 2*time.Minute) {
+		t.Fatal("a conversation was let go while its cache could still be warm")
+	}
+	if !letGo("known", 4*time.Minute) {
+		t.Fatal("a conversation quiet past its cache lifetime was kept on its account")
+	}
+	if !slices.Contains(dropped, "known") {
+		t.Fatal("its binding was not dropped")
+	}
+	if letGo("known", 5*time.Minute) {
+		t.Fatal("a conversation was let go twice in one pause")
+	}
+	// It comes back, and goes quiet again.
+	feedAll(tracker, claudeTurn("known", "a", "fast", at.Add(6*time.Minute), 100, 0, 20000))
+	if letGo("known", 7*time.Minute) || !letGo("known", 10*time.Minute) {
+		t.Fatal("a conversation that came back was not let go again after its next pause")
+	}
+	// Where no lifetime is known, the session affinity setting decides.
+	if letGo("unknown", 30*time.Minute) || letGo("unknown", 3*time.Hour) || slices.Contains(dropped, "unknown") {
+		t.Fatal("a conversation whose cache lifetime nobody knows was let go")
 	}
 }

@@ -196,6 +196,10 @@ type stream struct {
 	Requests  int64     `json:"requests"`
 	// LastAuthIndex is LastAuth's index, the name the management API uses.
 	LastAuthIndex string `json:"last_auth_index,omitempty"`
+	// Written is what the stream has written to cache since it last started
+	// a new prefix, in tokens by the lifetime in seconds the provider named.
+	// It is empty for a provider that names none.
+	Written map[int64]int64 `json:"written,omitempty"`
 }
 
 // session is a conversation's running state. It is persisted as is, so
@@ -225,6 +229,9 @@ type session struct {
 	// request that began after the release has finished, routing sends it
 	// somewhere else.
 	ReleasedFrom string `json:"released_from,omitempty"`
+	// FreedAt is when routing last let it go because its cache had lapsed;
+	// see lapse.go.
+	FreedAt time.Time `json:"freed_at"`
 	// Parent is the conversation this one was started from, such as the one
 	// an agent's subagent belongs to; empty for a conversation of its own.
 	Parent string `json:"parent,omitempty"`
@@ -240,12 +247,14 @@ type Tracker struct {
 	days          map[string]map[string]*dayAccount
 	dirtyDays     map[string]bool
 	dirtySessions bool
-	// lifetimes is what each provider's traffic has shown about how long it
-	// keeps a prompt cached; see lifetime.go.
-	lifetimes      map[string]*lifetimeEvidence
+	// lifetimes is what each model's traffic has shown about how long its
+	// prompts stay cached; see lifetime.go.
+	lifetimes      map[lifeKey]*lifetimeEvidence
 	dirtyLifetimes bool
-	now            func() time.Time
-	startOnce      sync.Once
+	// dropBinding lets a conversation go from its credential; see lapse.go.
+	dropBinding func(sessionID string)
+	now         func() time.Time
+	startOnce   sync.Once
 }
 
 // NewTracker builds an empty tracker.
@@ -255,7 +264,7 @@ func NewTracker() *Tracker {
 		sessions:  make(map[string]*session),
 		days:      make(map[string]map[string]*dayAccount),
 		dirtyDays: make(map[string]bool),
-		lifetimes: make(map[string]*lifetimeEvidence),
+		lifetimes: make(map[lifeKey]*lifetimeEvidence),
 		now:       time.Now,
 	}
 }
@@ -291,7 +300,8 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.noteWrittenLocked(record.Provider, detail)
+	model := strings.TrimSpace(record.Model)
+	written := writtenBy(detail)
 	acct := t.accounts[record.AuthID]
 	if acct == nil {
 		acct = &account{authID: record.AuthID}
@@ -306,7 +316,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	// can have, so they are stored and expire with it.
 	// A request with no model named is tallied under an empty name, so the
 	// models add up to the total.
-	byModel := t.dayLocked(date, modelKey(record.Provider, strings.TrimSpace(record.Model)))
+	byModel := t.dayLocked(date, modelKey(record.Provider, model))
 	byModel.Provider = record.Provider
 	byModel.Totals.add(one)
 	t.dirtyDays[date] = true
@@ -319,6 +329,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 
 	sessionID := strings.TrimSpace(record.SessionID)
 	if sessionID == "" {
+		t.noteWrittenLocked(record.Provider, model, nil, written)
 		return
 	}
 	s := t.sessions[sessionID]
@@ -336,13 +347,12 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	// before the latest known request must not turn the clock back.
 	if !at.Before(s.LastAt) {
 		s.LastAt = at
-		s.LastAuthIndex, s.LastModel = record.AuthIndex, strings.TrimSpace(record.Model)
+		s.LastAuthIndex, s.LastModel = record.AuthIndex, model
 	}
 	if !contains(s.Accounts, record.AuthIndex) {
 		s.Accounts = append(s.Accounts, record.AuthIndex)
 	}
 
-	model := strings.TrimSpace(record.Model)
 	st := s.Models[model]
 	if st == nil {
 		st = &stream{}
@@ -353,6 +363,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		// after it. It is counted, but it says nothing about where the
 		// conversation is now or what its next prompt should find in cache.
 		st.Requests++
+		t.noteWrittenLocked(record.Provider, model, st, written)
 		return
 	}
 	if st.Requests > 0 {
@@ -364,14 +375,16 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		// A turn on the same account, with a prompt that could have been
 		// cached and was not rewritten, shows how long the cache lasts.
 		if !moved && st.LastInput >= minCacheableTokens && in.TotalTokens >= st.LastInput/2 {
-			t.noteGapLocked(record.Provider, at.Sub(st.LastAt), in.CacheReadTokens >= st.LastInput/2)
+			t.noteGapLocked(record.Provider, model, at.Sub(st.LastAt), in.CacheReadTokens >= st.LastInput/2)
 		}
 		switch {
 		case st.LastInput < minCacheableTokens:
 			// The previous prompt was too small to have been cached.
 		case in.TotalTokens < st.LastInput/2:
-			// The conversation was compacted; a smaller prompt is a new prefix.
+			// The conversation was compacted; a smaller prompt is a new prefix,
+			// and what was written for the old one is no longer in it.
 			s.Compactions++
+			st.Written = nil
 		case in.CacheReadTokens < st.LastInput/2:
 			// Most of the previous prompt should have come from cache and did not.
 			switch {
@@ -386,18 +399,20 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 			}
 		}
 	}
+	t.noteWrittenLocked(record.Provider, model, st, written)
 	st.LastAuth, st.LastAt, st.LastInput = record.AuthID, at, in.TotalTokens
 	st.LastAuthIndex = record.AuthIndex
 	st.Requests++
 }
 
 // warmWindow is how long after its last request a conversation's cache is
-// taken to be warm on the credential that served it, until the provider's
-// traffic has shown how long it really lasts (lifetime.go).
+// taken to be warm on the credential that served it, until its writes or
+// its model's traffic have shown how long it really lasts (lifetime.go).
 const warmWindow = time.Hour
 
 // LastCredential implements auth.SessionHistorySource: the credential that
-// most recently served the conversation, if that was within warmWindow.
+// most recently served the conversation, if its cache there can still be
+// warm.
 // Conversation state is restored from the KV store, so this still answers
 // after a restart, when the in-memory affinity bindings are gone.
 func (t *Tracker) LastCredential(sessionID string, now time.Time) (string, bool) {
@@ -410,19 +425,22 @@ func (t *Tracker) LastCredential(sessionID string, now time.Time) (string, bool)
 	if s == nil {
 		return "", false
 	}
-	var authID string
-	var last time.Time
-	for _, st := range s.Models {
+	var latest *stream
+	var latestModel string
+	for model, st := range s.Models {
 		// A request that began before the conversation was released is no
 		// reason to send it back.
-		if st != nil && st.LastAt.After(last) && st.LastAt.After(s.ReleasedAt) {
-			authID, last = st.LastAuth, st.LastAt
+		if st != nil && st.LastAt.After(s.ReleasedAt) && (latest == nil || st.LastAt.After(latest.LastAt)) {
+			latest, latestModel = st, model
 		}
 	}
-	if authID == "" || now.Sub(last) > t.warmWindowLocked(s.Provider) {
+	if latest == nil || latest.LastAuth == "" {
 		return "", false
 	}
-	return authID, true
+	if window, _ := t.windowLocked(s.Provider, latestModel, latest); now.Sub(latest.LastAt) > window {
+		return "", false
+	}
+	return latest.LastAuth, true
 }
 
 // Release makes routing forget which credential served a conversation, for
@@ -486,7 +504,7 @@ func (t *Tracker) Conversation(sessionID string) (LiveConversation, bool) {
 	if s == nil {
 		return LiveConversation{}, false
 	}
-	return liveOf(s), true
+	return t.liveOfLocked(s), true
 }
 
 // ProviderOf returns the provider of a known conversation.
@@ -515,6 +533,10 @@ type LiveConversation struct {
 	// PromptTokens is the size of that model's latest prompt: what a move to
 	// another credential sends again uncached.
 	PromptTokens int64 `json:"prompt_tokens"`
+	// CacheSeconds is how long that prompt stays cached after a request,
+	// when that is known. A conversation quiet for longer is routed afresh
+	// by its next request.
+	CacheSeconds int64 `json:"cache_seconds,omitempty"`
 	// ParentSessionID is the conversation this one was started from, when it
 	// is a side conversation such as a subagent's.
 	ParentSessionID string `json:"parent_session_id,omitempty"`
@@ -571,7 +593,7 @@ func (t *Tracker) Live(now time.Time, window time.Duration) []LiveConversation {
 		if now.Sub(s.LastAt) > window {
 			continue
 		}
-		out = append(out, liveOf(s))
+		out = append(out, t.liveOfLocked(s))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].LastAt.Equal(out[j].LastAt) {
@@ -582,9 +604,9 @@ func (t *Tracker) Live(now time.Time, window time.Duration) []LiveConversation {
 	return out
 }
 
-// liveOf describes a conversation by the model that carries it. Callers
-// hold t.mu.
-func liveOf(s *session) LiveConversation {
+// liveOfLocked describes a conversation by the model that carries it.
+// Callers hold t.mu.
+func (t *Tracker) liveOfLocked(s *session) LiveConversation {
 	live := LiveConversation{
 		SessionID: s.ID, Provider: s.Provider, Model: s.LastModel, AuthIndex: s.LastAuthIndex,
 		ParentSessionID: s.Parent, ResentTokens: s.Resent, Verdict: verdictOf(s), Cold: s.Cold,
@@ -601,6 +623,7 @@ func liveOf(s *session) LiveConversation {
 	}
 	if main != nil {
 		live.PromptTokens = main.LastInput
+		live.CacheSeconds = t.cacheSecondsLocked(s.Provider, live.Model, main)
 		// State saved before the index was kept per model has none.
 		if main.LastAuthIndex != "" {
 			live.AuthIndex = main.LastAuthIndex
