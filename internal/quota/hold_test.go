@@ -203,7 +203,7 @@ func TestAShareIsHeldForLiveConversationsOnlyThisAccountCanServe(t *testing.T) {
 
 	f.finish(testMythos, "mythos-thread", 1000)
 	out := f.outlook(testOpus)
-	if !out.Blocked || out.Basis != coreauth.ResetBasisHeld || out.BasisID != "five_hour" || !out.RetryAt.Equal(f.now().Add(holdLiveFor)) {
+	if !out.Blocked || out.Basis != coreauth.ResetBasisHeld || out.BasisID != "five_hour" {
 		t.Fatalf("work another account can serve must be kept out of the held share: %+v", out)
 	}
 	// The exclusive model itself, and any model with nowhere else to go, is not kept out.
@@ -321,10 +321,17 @@ func TestBoundConversationsLeaveAHeldAccount(t *testing.T) {
 	}
 	f.usage(60, 40)
 	f.finish(testOpus, "opus-with-room", 1000)
+	// Nor is one let go when the other account has nothing left to take it
+	// with: it would only come back.
+	spent := snapshot("other", []Window{weekly(100, "2026-12-15T07:00:00Z")})
+	spent.CheckedAt, spent.UsageAt = f.now(), f.now()
+	f.tracker.Put(spent)
+	f.usage(92, 40)
+	f.finish(testOpus, "opus-nowhere-to-go", 1000)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.released) != 1 {
-		t.Fatalf("a conversation was let go while the account had room: %v", f.released)
+		t.Fatalf("a conversation was let go with room on its account or none elsewhere: %v", f.released)
 	}
 }
 

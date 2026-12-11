@@ -168,10 +168,9 @@ another credential can serve:
 - A conversation bound to the held account is let go when its request
   finishes, as the release endpoint does, so its next request lands on
   another account and sends its prompt uncached once.
-- When every other account is out, the hub refuses those models with a 429
-  and a `Retry-After`, and the exclusive conversations keep the share.
-  `refuseWhenOnlyHeld` in `selector_soonest_reset.go` turns the refusal off,
-  and the held share then goes to whoever asks.
+- The hold is a preference, not a refusal. When no other account can take
+  the work, it is served from the held share, and a bound conversation is
+  left where it is.
 
 Requests for the exclusive models are never held back, and neither is a model
 no other credential is known to serve. "Only one account" is read from the

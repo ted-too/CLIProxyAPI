@@ -324,6 +324,11 @@ func (t *Tracker) moveIfHeld(auth *coreauth.Auth, record usage.Record) {
 	if outlook.Basis != coreauth.ResetBasisHeld {
 		return
 	}
+	// With no other account able to take it the conversation stays: it
+	// would only come back, having lost its place.
+	if to, _ := t.MoveTarget(providerKey(auth), record.Model, snapshot.AuthIndex, now); to == "" {
+		return
+	}
 	log.Infof("quota: letting a %s conversation go from auth=%s: its %s is held for work only it can serve", record.Model, snapshot.AuthIndex, outlook.BasisID)
 	release(session)
 }

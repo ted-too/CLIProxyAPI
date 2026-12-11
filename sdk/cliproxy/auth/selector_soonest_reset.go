@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -19,7 +18,8 @@ const (
 	ResetBasisExhausted    = "exhausted"
 	ResetBasisNearLimit    = "near_limit"
 	// ResetBasisHeld marks a credential keeping what it has left for
-	// conversations on models no other credential can serve.
+	// conversations on models no other credential can serve. It ranks last,
+	// and is still used when no other credential can take the work.
 	ResetBasisHeld = "held"
 	// ResetBasisUnstarted marks a credential with a long limit whose clock
 	// has not started. Nothing is lost by a set time yet, but every hour it
@@ -28,13 +28,6 @@ const (
 	ResetBasisUnstarted = "unstarted"
 	ResetBasisUnknown   = "unknown"
 )
-
-// refuseWhenOnlyHeld decides what happens to a request for a model other
-// credentials can serve when the only credentials left are keeping their
-// remaining quota for work only they can serve. True refuses it, with the
-// time to come back: the held share is then really kept. False spends the
-// held share on it, which turns the hold into a preference.
-const refuseWhenOnlyHeld = true
 
 // ResetOutlook describes when a credential's unused quota for a model would
 // be lost. It is provider-agnostic: any provider that can report limit
@@ -57,9 +50,6 @@ type ResetOutlook struct {
 	Basis string
 	// BasisID names the window or banked reset behind Basis.
 	BasisID string
-	// RetryAt is when a credential blocked as ResetBasisHeld is expected to
-	// take this work again. Zero when unknown.
-	RetryAt time.Time
 }
 
 // ResetOutlookSource supplies quota outlooks to SoonestResetSelector.
@@ -127,7 +117,6 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 	}
 
 	var dated, undated, nearLimit, exhausted, held []*Auth
-	var heldUntil time.Time
 	var unstarted *Auth
 	var unstartedLimit string
 	deadlines := make(map[string]ResetOutlook, len(available))
@@ -140,9 +129,6 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 			}
 		case outlook.Known && outlook.Blocked && outlook.Basis == ResetBasisHeld:
 			held = append(held, candidate)
-			if heldUntil.IsZero() || (!outlook.RetryAt.IsZero() && outlook.RetryAt.Before(heldUntil)) {
-				heldUntil = outlook.RetryAt
-			}
 		case outlook.Known && outlook.Blocked && outlook.Basis == ResetBasisNearLimit:
 			nearLimit = append(nearLimit, candidate)
 		case outlook.Known && outlook.Blocked:
@@ -187,26 +173,9 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 	if len(exhausted) > 0 {
 		return s.rotateAmong(ctx, provider, model, opts, exhausted)
 	}
-	if refuseWhenOnlyHeld {
-		return nil, newHeldError(limited, provider, heldUntil.Sub(now))
-	}
+	// The hold is a preference. With nowhere else to go there is nothing to
+	// keep the share from: the work is served from it.
 	return s.rotateAmong(ctx, provider, model, opts, held)
-}
-
-// heldRetryFloor is the shortest wait a refusal for a held share suggests.
-const heldRetryFloor = time.Minute
-
-// newHeldError refuses a request because every credential left is keeping
-// its remaining quota for work only it can serve. To the client it is a
-// cooldown: come back after the given wait.
-func newHeldError(model, provider string, wait time.Duration) error {
-	if wait < heldRetryFloor {
-		wait = heldRetryFloor
-	}
-	if provider == "mixed" {
-		provider = ""
-	}
-	return newModelCooldownErrorWithCause(model, provider, wait, errors.New("the remaining quota is held for conversations on models no other account can serve"))
 }
 
 // outlookModel is the model whose limits decide the pick. A request routed

@@ -427,7 +427,6 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 		}
 	}
 	nearLimit, held, unstarted := "", "", ""
-	var heldUntil time.Time
 	for _, w := range snapshot.Windows {
 		if !w.AppliesTo(model) {
 			continue
@@ -458,10 +457,7 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 			// What is left of this window is kept for conversations no other
 			// account can take; this model can go to one that can.
 			if elsewhere && held == "" && w.Hold != nil && w.UsedPercent >= 100-w.Hold.Percent {
-				held, heldUntil = w.ID, w.Hold.Until
-				if w.ResetsAt != nil && w.ResetsAt.Before(heldUntil) {
-					heldUntil = *w.ResetsAt
-				}
+				held = w.ID
 			}
 		}
 		if w.Kind == KindSession {
@@ -476,7 +472,7 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 		}
 	}
 	if held != "" {
-		return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisHeld, BasisID: held, RetryAt: heldUntil}
+		return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisHeld, BasisID: held}
 	}
 	if nearLimit != "" {
 		return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisNearLimit, BasisID: nearLimit}

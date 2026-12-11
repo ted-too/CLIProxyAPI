@@ -2,9 +2,7 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"net/http"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -328,9 +326,8 @@ func TestSoonestResetSelectorPrefersNearLimitOverExhausted(t *testing.T) {
 	}
 }
 
-func TestSoonestResetSelectorKeepsAHeldShare(t *testing.T) {
-	heldFor := 20 * time.Minute
-	held := ResetOutlook{Known: true, Blocked: true, Basis: ResetBasisHeld, RetryAt: time.Now().Add(heldFor)}
+func TestSoonestResetSelectorKeepsAHeldShareForLast(t *testing.T) {
+	held := ResetOutlook{Known: true, Blocked: true, Basis: ResetBasisHeld}
 	source := &fakeOutlooks{outlooks: map[string]ResetOutlook{
 		"a": held,
 		"b": {Known: true, Blocked: true, Basis: ResetBasisNearLimit},
@@ -346,22 +343,13 @@ func TestSoonestResetSelectorKeepsAHeldShare(t *testing.T) {
 	if got := pickID(t, selector, cliproxyexecutor.Options{}, soonestTestAuths("a", "c")); got != "c" {
 		t.Fatalf("pick = %q, want the exhausted account tried first", got)
 	}
-
-	// With only the held account left the request is refused as a cooldown
-	// that says when to come back, whether one account is left or several.
+	// With only held accounts left there is nobody to keep the share from:
+	// the request is served, whether one account is left or several.
 	source.set("c", held)
-	for _, remaining := range [][]*Auth{soonestTestAuths("a"), soonestTestAuths("a", "c")} {
-		picked, errPick := selector.Pick(context.Background(), "claude", "claude-opus-5-5", cliproxyexecutor.Options{}, remaining)
-		var cooldown interface {
-			StatusCode() int
-			Headers() http.Header
-		}
-		if picked != nil || !errors.As(errPick, &cooldown) || cooldown.StatusCode() != http.StatusTooManyRequests {
-			t.Fatalf("Pick() = %v, %v; want a 429 refusal", picked, errPick)
-		}
-		wait, errWait := strconv.Atoi(cooldown.Headers().Get("Retry-After"))
-		if errWait != nil || time.Duration(wait)*time.Second < heldFor-time.Minute || time.Duration(wait)*time.Second > heldFor {
-			t.Fatalf("Retry-After %q, want about %s", cooldown.Headers().Get("Retry-After"), heldFor)
-		}
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, soonestTestAuths("a")); got != "a" {
+		t.Fatalf("pick with one held account left = %q", got)
+	}
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, soonestTestAuths("a", "c")); got != "a" && got != "c" {
+		t.Fatalf("pick with only held accounts left = %q", got)
 	}
 }
