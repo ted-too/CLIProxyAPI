@@ -151,6 +151,8 @@ func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth
 			SubagentAffinity: &subagents,
 			RebindOn:         state.sessionAffinityRebindOn,
 			RebindOnModels:   state.sessionAffinityRebindOnModels,
+
+			AntigravityRepeatFailover: coreauth.MoveAntigravityConversationsAgain,
 		})
 	}
 	return selector

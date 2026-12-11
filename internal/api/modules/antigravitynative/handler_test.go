@@ -2,6 +2,7 @@ package antigravitynative
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -157,40 +158,45 @@ func newFixture(t *testing.T) *fixture {
 		Fallback: &coreauth.RoundRobinSelector{},
 		TTL:      time.Hour,
 		RebindOn: "any",
+
+		AntigravityRepeatFailover: coreauth.MoveAntigravityConversationsAgain,
 	})
 	t.Cleanup(selector.Stop)
 	manager := coreauth.NewManager(nil, selector, nil)
 	manager.RegisterExecutor(executor.NewAntigravityExecutor(cfg))
 
-	for _, cred := range []struct{ id, token, project string }{
-		{"antigravity-a.json", tokenA, "proj-a"},
-		{"antigravity-b.json", tokenB, "proj-b"},
-	} {
-		auth := &coreauth.Auth{
-			ID:       cred.id,
-			Provider: providerAntigravity,
-			Status:   coreauth.StatusActive,
-			Metadata: map[string]any{
-				"access_token":  cred.token,
-				"refresh_token": "refresh-" + cred.id,
-				"project_id":    cred.project,
-				"expired":       time.Now().Add(6 * time.Hour).Format(time.RFC3339),
-			},
-		}
-		registry.GetGlobalRegistry().RegisterClient(auth.ID, providerAntigravity, []*registry.ModelInfo{{ID: testModel}})
-		id := auth.ID
-		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
-		if _, errReg := manager.Register(context.Background(), auth); errReg != nil {
-			t.Fatalf("register %s: %v", auth.ID, errReg)
-		}
-	}
+	f := &fixture{manager: manager, sink: testSink()}
+	f.addAccount(t, "antigravity-a.json", tokenA, "proj-a")
+	f.addAccount(t, "antigravity-b.json", tokenB, "proj-b")
 
 	upstream := newFakeUpstream(t)
 	handler := NewHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager), func() *config.Config { return cfg })
 	handler.upstream = upstream.server.URL
 	router := gin.New()
 	router.Any("/ag/:key/*rest", KeyFromPath, handler.Handle)
-	return &fixture{manager: manager, handler: handler, upstream: upstream, router: router, sink: testSink()}
+	f.handler, f.upstream, f.router = handler, upstream, router
+	return f
+}
+
+// addAccount signs one more Antigravity account in to the pool.
+func (f *fixture) addAccount(t *testing.T, id, token, project string) {
+	t.Helper()
+	auth := &coreauth.Auth{
+		ID:       id,
+		Provider: providerAntigravity,
+		Status:   coreauth.StatusActive,
+		Metadata: map[string]any{
+			"access_token":  token,
+			"refresh_token": "refresh-" + id,
+			"project_id":    project,
+			"expired":       time.Now().Add(6 * time.Hour).Format(time.RFC3339),
+		},
+	}
+	registry.GetGlobalRegistry().RegisterClient(auth.ID, providerAntigravity, []*registry.ModelInfo{{ID: testModel}})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+	if _, errReg := f.manager.Register(context.Background(), auth); errReg != nil {
+		t.Fatalf("register %s: %v", auth.ID, errReg)
+	}
 }
 
 func (f *fixture) do(method, path, body string) *httptest.ResponseRecorder {
@@ -322,6 +328,83 @@ func TestQuotaExhaustedFailsOverCoolsDownAndScrubs(t *testing.T) {
 		if strings.Contains(calls[0].body, testSignature) {
 			t.Fatalf("%s: foreign signature forwarded after the move", conv)
 		}
+	}
+}
+
+func TestAConversationKeepsMovingWhileAnAccountHasRoom(t *testing.T) {
+	f := newFixture(t)
+	f.addAccount(t, "antigravity-c.json", "token-account-c", "proj-c")
+	f.addAccount(t, "antigravity-d.json", "token-account-d", "proj-d")
+	out := make(map[string]bool)
+	f.upstream.setRespond(func(call upstreamCall) (int, string, string) {
+		if out[call.token] {
+			return 429, "application/json", `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"reason":"QUOTA_EXHAUSTED"}]}}`
+		}
+		return 200, "text/event-stream", sseOK("")
+	})
+	// turn sends a conversation's next request and returns the accounts it reached.
+	turn := func(conv string) (int, []string) {
+		t.Helper()
+		before := len(f.upstream.all())
+		w := f.do(http.MethodPost, "/ag/k/v1internal:streamGenerateContent?alt=sse", chatBody(conv, userTurn))
+		var tokens []string
+		for _, call := range f.upstream.all()[before:] {
+			tokens = append(tokens, call.token)
+		}
+		return w.Code, tokens
+	}
+	// runOut uses an account up. With elsewhere, another conversation is the
+	// one that finds out, so the account is already resting when conv-1 returns.
+	runOut := func(token string, elsewhere bool) {
+		t.Helper()
+		f.upstream.mu.Lock()
+		out[token] = true
+		f.upstream.mu.Unlock()
+		for i := 0; elsewhere; i++ {
+			if i == 12 {
+				t.Fatalf("no other conversation reached %q", token)
+			}
+			if _, reached := turn(fmt.Sprintf("other-%s-%d", token, i)); len(reached) > 0 && reached[0] == token {
+				return
+			}
+		}
+	}
+	seen := make(map[string]bool)
+	// moved checks that conv-1's next request was answered by an account it
+	// had not been on, and returns that account.
+	moved := func(step string, calls int) string {
+		t.Helper()
+		code, reached := turn("conv-1")
+		if code != 200 || len(reached) != calls || seen[reached[len(reached)-1]] {
+			t.Fatalf("%s: status %d, reached %v, already used %v", step, code, reached, seen)
+		}
+		seen[reached[len(reached)-1]] = true
+		return reached[len(reached)-1]
+	}
+
+	account := moved("first request", 1)
+
+	// Its account runs out under it: the same request is answered elsewhere.
+	runOut(account, false)
+	account = moved("out under its own request", 2)
+
+	// Its account runs out under another conversation, twice over. Each time
+	// it comes back to a resting account and moves on, however often it has
+	// moved before.
+	runOut(account, true)
+	account = moved("found resting", 1)
+	runOut(account, true)
+	account = moved("found resting again", 1)
+
+	// With room on its account it stays where it is.
+	if code, reached := turn("conv-1"); code != 200 || len(reached) != 1 || reached[0] != account {
+		t.Fatalf("with room: status %d, reached %v, want only %q", code, reached, account)
+	}
+
+	// Only when every account is out does the client see the quota error.
+	runOut(account, false)
+	if code, reached := turn("conv-1"); code != 429 || len(reached) != 1 || reached[0] != account {
+		t.Fatalf("all out: status %d, reached %v", code, reached)
 	}
 }
 

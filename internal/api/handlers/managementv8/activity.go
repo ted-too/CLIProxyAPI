@@ -81,9 +81,9 @@ func boundedQuery(c *gin.Context, name string, fallback, max int) (int, bool) {
 // request in flight, if any, is not touched. The next request sends its
 // prompt uncached when it lands on a different credential.
 //
-// Antigravity conversations are refused: the router marks a conversation
-// that changed Antigravity account as cross-account and then will not fail
-// it over again, so a move could leave it stuck on an account that runs out.
+// Antigravity conversations are refused: a move strips the thought
+// signatures the conversation's earlier accounts produced, so the router
+// moves one only when its account cannot serve it.
 //
 // Body: {"session_id": "..."}.
 func (h *Handler) ReleaseConversation(c *gin.Context) {
@@ -105,7 +105,7 @@ func (h *Handler) ReleaseConversation(c *gin.Context) {
 	}
 	provider, known := cachehealth.Default().ProviderOf(raw)
 	if known && strings.EqualFold(provider, "antigravity") {
-		c.JSON(http.StatusConflict, gin.H{"error": "Antigravity conversations stay on their account"})
+		c.JSON(http.StatusConflict, gin.H{"error": "Antigravity conversations move only when their account runs out"})
 		return
 	}
 	cachehealth.Default().Release(raw)

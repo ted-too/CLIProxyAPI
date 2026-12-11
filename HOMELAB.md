@@ -26,6 +26,14 @@ forwarded too.
 - Results go through `Manager.MarkResult`. A quota-exhausted 429 cools the
   credential down for that model and fails over. Short rate limits, 5xx and
   request errors go back to the client.
+- A conversation stays on its account while that account can serve it and
+  moves when it cannot, as often as that happens. Upstream moves a
+  conversation off a resting account once and refuses the next time, so a
+  conversation that found its account resting twice waited for a refill while
+  other accounts had room. `MoveAntigravityConversationsAgain` in
+  `sdk/cliproxy/auth/selector_antigravity_moves.go` lifts that; set it to
+  false for upstream's rule. The client sees the quota error only when every
+  account is out.
 - Usage is published through the executor usage reporter.
 - Thought signatures are recorded per credential; a history carrying another
   pooled account's signatures is cleaned with the shared scrubber.
@@ -160,7 +168,8 @@ another credential can serve:
 - A conversation bound to the held account is let go when its request
   finishes, as the release endpoint does, so its next request lands on
   another account and sends its prompt uncached once. Antigravity
-  conversations stay where they are.
+  conversations stay where they are: a move strips their thought signatures,
+  so they move only when their account cannot serve them.
 - When every other account is out, the hub refuses those models with a 429
   and a `Retry-After`, and the exclusive conversations keep the share.
   `refuseWhenOnlyHeld` in `selector_soonest_reset.go` turns the refusal off,
@@ -402,8 +411,9 @@ session-affinity binding is dropped and routing stops preferring the
 credential that served it, for every request that began before the call, so
 one still running cannot send it back. Its next request is routed afresh and
 sends its prompt uncached if it lands elsewhere. Antigravity conversations
-are refused with 409: the router marks an Antigravity conversation that
-changed account as cross-account and will not fail it over again.
+are refused with 409: a move strips the thought signatures their earlier
+accounts produced, so the router moves one only when its account cannot serve
+it.
 
 ## Keeping up with upstream
 
@@ -421,4 +431,6 @@ The fork touches few upstream files: route registration
 (`sdk/cliproxy/service_config.go`, `management/config_basic.go`), service
 startup and KV shutdown (`sdk/cliproxy/service_lifecycle.go`, `kv_store.go`),
 one line in model registration (`sdk/cliproxy/service_models.go`), log
-masking, and two small hooks on the Antigravity executor.
+masking, two small hooks on the Antigravity executor, and one switch in the
+session-affinity selector (`sdk/cliproxy/auth/selector.go`: a config field
+and two conditions that consult it).
