@@ -54,8 +54,20 @@ Code: `internal/api/modules/antigravitynative`.
 
 A provider joins by implementing `quota.Source`. A provider that reports usage
 on ordinary responses can also implement `quota.LiveObserver`, which keeps
-usage current at no extra upstream cost. Claude has both; Antigravity has a
-source.
+usage current at no extra upstream cost. Claude and Codex have both;
+Antigravity has a source. An account of a provider with no source still
+serves requests, but its limits are never read: the report leaves it out and
+routing rotates it with the accounts it knows nothing about.
+
+Codex limits are ChatGPT's (`GET chatgpt.com/backend-api/wham/usage`, and the
+`X-Codex-*` figures upstream already keeps from each response). ChatGPT
+reports a rate limit as a `primary` and a `secondary` window, each with its
+own length; a window under a day long is a `session` one and its label comes
+from the length, so nothing assumes five hours and a week. A limit of its own
+for one model (`additional_rate_limits`) becomes windows that count for that
+model only. `rate_limit_reset_credits` is reported as a banked reset with no
+expiry that clears the account's own limit; that reading is unverified,
+because no account here has held one yet. Code: `internal/quota/codex.go`.
 
 Reads are demand-driven. A credential is read when a new session is routed,
 when a request it served finishes, or when the report is requested, at most

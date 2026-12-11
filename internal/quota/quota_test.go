@@ -373,6 +373,7 @@ func TestReportRoutesEachModelFamily(t *testing.T) {
 		return s
 	}
 	tracker := NewTracker()
+	tracker.now = func() time.Time { return testNow }
 	// "one" is out of its own models but untouched on the shared third-party
 	// allowance; "two" is the other way round and nearly out there.
 	tracker.Put(account("one", group("gemini", 100, "2026-12-13T23:00:00Z"), group("3p", 10, "2026-12-17T09:00:00Z")))

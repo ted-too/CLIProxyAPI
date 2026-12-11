@@ -111,7 +111,7 @@ func NewTracker(sources ...Source) *Tracker {
 	return t
 }
 
-var defaultTracker = NewTracker(ClaudeSource{}, AntigravitySource{})
+var defaultTracker = NewTracker(ClaudeSource{}, AntigravitySource{}, CodexSource{})
 
 // Default returns the process-wide tracker.
 func Default() *Tracker { return defaultTracker }
