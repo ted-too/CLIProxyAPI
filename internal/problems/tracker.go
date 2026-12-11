@@ -51,6 +51,9 @@ const (
 	recoverWindow = 15 * time.Minute
 	// maxMessage is how much of a provider's error text is kept.
 	maxMessage = 240
+	// statusClientClosed is the status given to a request whose client went
+	// away before the answer.
+	statusClientClosed = 499
 	// maxPlainRun is the longest run of letters and digits a word of a
 	// message may have before it is taken for a key. Host names, model
 	// names and request ids are made of shorter runs.
@@ -272,6 +275,12 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	scope := ""
 	if session != "" {
 		scope = session + "|" + model
+	}
+
+	// A request the client gave up on (it closed the connection, as an
+	// interrupted agent does) is not a problem.
+	if record.Failed && (record.Fail.StatusCode == statusClientClosed || strings.Contains(record.Fail.Body, "context canceled")) {
+		return
 	}
 
 	t.mu.Lock()

@@ -274,3 +274,17 @@ func TestALineThatKeepsGrowingDoesNotHideOlderOnes(t *testing.T) {
 		t.Fatalf("rate limit line %+v", limit)
 	}
 }
+
+func TestARequestTheClientGaveUpOnIsNotAProblem(t *testing.T) {
+	tracker := NewTracker()
+	feed(tracker,
+		failed("s1", "a", "t1", start, 499, "context canceled"),
+		failed("s1", "a", "t2", start.Add(time.Second), 0, `Post "https://api.example.com/v1/messages": context canceled`),
+	)
+	if events := tracker.Recent(start.Add(time.Minute), time.Hour); len(events) != 0 {
+		t.Fatalf("listed %+v", events)
+	}
+	if got := tracker.Failing(start.Add(time.Minute), 10*time.Minute); len(got) != 0 {
+		t.Fatalf("failing %+v", got)
+	}
+}
