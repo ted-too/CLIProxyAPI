@@ -137,17 +137,18 @@ export function ProviderSection({
     const series = accounts.map((account) =>
       accountSeries(history.get(account.authIndex), account, family, now),
     );
-    const pool = poolSeries(series, from, Math.min(now, to));
-    const burn = burnRate(series, now, burnHours * HOUR);
+    const sizes = accounts.map((account) => account.size);
+    const pool = poolSeries(series, from, Math.min(now, to), sizes);
+    const burn = burnRate(series, now, burnHours * HOUR, sizes);
     const rate = burn.perHour * future;
     const projection = project(accounts, rate, now, Math.max(to, now + OUTLOOK));
-    const drain = drainSeries(series, from, Math.min(now, to));
+    const drain = drainSeries(series, from, Math.min(now, to), sizes);
     return { listed, accounts, series, pool, burn, rate, projection, drain };
   }, [report, provider, family, now, history, credentials, from, to, burnHours, future]);
 
   const { listed, accounts, series, pool, burn, rate, projection, drain } = model;
-  const capacity = accounts.length * 100;
-  const remaining = accounts.reduce((sum, account) => sum + (100 - account.used), 0);
+  const capacity = accounts.reduce((sum, account) => sum + account.size * 100, 0);
+  const remaining = accounts.reduce((sum, account) => sum + account.size * (100 - account.used), 0);
   const color = providerColor(provider);
   const name = (account: PoolAccount | undefined) =>
     account ? maskLabel(account.label, showEmails) : "";
@@ -211,7 +212,7 @@ export function ProviderSection({
   const notYet = burn.known ? "14d+" : "–";
   const paused = listed.filter((account) => credentials.get(account.authIndex)?.disabled === true);
   const pausedLeft = paused.reduce(
-    (sum, account) => sum + (account.weekly.length > 0 ? 100 - account.used : 0),
+    (sum, account) => sum + (account.weekly.length > 0 ? account.size * (100 - account.used) : 0),
     0,
   );
   const unreadable = listed.filter((account) => account.weekly.length === 0).length;
@@ -260,6 +261,14 @@ export function ProviderSection({
               )}
               <span className="truncate">{name(account)}</span>
             </Link>
+            {account.size !== 1 && (
+              <Tip
+                text={`A ${account.size}x plan: each percent of it counts ${account.size} times in the pool.`}
+                className="text-xs tabular-nums text-ink-subtle"
+              >
+                {account.size}×
+              </Tip>
+            )}
             {state?.disabled && (
               <Pill
                 tone="neutral"

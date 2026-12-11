@@ -85,6 +85,9 @@ type Snapshot struct {
 	Provider  string `json:"provider"`
 	Label     string `json:"label"`
 	Plan      string `json:"plan,omitempty"`
+	// Size is the owner-set plan size, for adding accounts up in one unit: 5 for
+	// a "5x" plan, 1 when unset.
+	Size float64 `json:"size"`
 	// CheckedAt is the last full read (limits and banked resets).
 	CheckedAt time.Time `json:"checked_at"`
 	// UsageAt is when the usage percentages were last known: the last full

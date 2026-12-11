@@ -68,3 +68,24 @@ func (h *Handler) GetRoutingQuotaHistory(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, quota.Default().History(c.Request.Context(), days, time.Now()))
 }
+
+// PutRoutingQuotaSize sets the plan size of one credential: how much allowance
+// its limits hold relative to a base plan (5 for a "5x" plan). The owner sets
+// it; it is never read from a provider's plan name. Routing does not use it.
+//
+// Body: {"auth_index": "...", "size": 5}
+func (h *Handler) PutRoutingQuotaSize(c *gin.Context) {
+	var body struct {
+		AuthIndex string  `json:"auth_index"`
+		Size      float64 `json:"size"`
+	}
+	if errBind := c.ShouldBindJSON(&body); errBind != nil || strings.TrimSpace(body.AuthIndex) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index and size are required"})
+		return
+	}
+	if errSet := quota.Default().SetSize(c.Request.Context(), strings.TrimSpace(body.AuthIndex), body.Size); errSet != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errSet.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}

@@ -83,6 +83,12 @@ export const api = {
   cache: (days: number) =>
     request<CacheReport>(`/observability/cache?days=${days}&limit=100`).then(tidyCache),
   credentials: () => request<CredentialList>("/credentials"),
+  /** Sets how big an account's plan is: 5 for a "5x" plan. */
+  setSize: (authIndex: string, size: number) =>
+    request<unknown>("/routing/quota/size", {
+      method: "PUT",
+      body: JSON.stringify({ auth_index: authIndex, size }),
+    }),
   setCredentialDisabled: (name: string, disabled: boolean) =>
     request<unknown>("/credentials/status", {
       method: "PATCH",

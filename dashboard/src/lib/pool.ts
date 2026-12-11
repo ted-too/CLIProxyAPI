@@ -70,6 +70,8 @@ export type PoolAccount = {
   reserve: number;
   weekly: QuotaWindow[];
   session: QuotaWindow[];
+  /** Plan size the owner set: 5 for a "5x" plan, 1 when unset. One percent of this account is worth this many pool points. */
+  size: number;
   /** Every limit the account reports, whichever models it covers. */
   windows: QuotaWindow[];
   provider: string;
@@ -121,6 +123,7 @@ export function poolAccounts(
       reserve: Math.max(binding?.reserve_percent ?? 0, DEFAULT_RESERVE),
       weekly,
       session,
+      size: account.size && account.size > 0 ? account.size : 1,
       windows: account.windows,
       provider: account.provider,
       banked: account.banked_resets.filter(
@@ -211,6 +214,7 @@ export function poolSeries(
   series: Step[][],
   from: number,
   to: number,
+  sizes: number[] = [],
 ): { points: PoolPoint[]; events: PoolEvent[] } {
   const points: PoolPoint[] = [];
   const events: PoolEvent[] = [];
@@ -228,11 +232,12 @@ export function poolSeries(
   const sample = (t: number): PoolPoint | null => {
     let remaining = 0;
     let known = 0;
-    for (const steps of series) {
+    for (const [index, steps] of series.entries()) {
       const value = read(steps, t);
       if (value === null) continue;
-      remaining += 100 - value;
-      known += 1;
+      const size = sizes[index] ?? 1;
+      remaining += size * (100 - value);
+      known += size;
     }
     return known === 0 ? null : { t, remaining, capacity: known * 100 };
   };
@@ -246,10 +251,11 @@ export function poolSeries(
     const point = sample(t);
     if (!point) continue;
     let gain = 0;
-    for (const steps of series) {
+    for (const [index, steps] of series.entries()) {
       const before = read(steps, t - 1);
       const after = read(steps, t);
-      if (before !== null && after !== null && after < before) gain += before - after;
+      if (before !== null && after !== null && after < before)
+        gain += (sizes[index] ?? 1) * (before - after);
     }
     if (gain > 0) events.push({ t, gain });
     points.push(point);
@@ -267,18 +273,24 @@ export type Burn = {
 };
 
 /** How fast the pool emptied over the last `windowMs`, ignoring resets. */
-export function burnRate(series: Step[][], now: number, windowMs: number): Burn {
+export function burnRate(
+  series: Step[][],
+  now: number,
+  windowMs: number,
+  sizes: number[] = [],
+): Burn {
   const start = now - windowMs;
   let used = 0;
   let earliest = now;
-  for (const steps of series) {
+  for (const [index, steps] of series.entries()) {
+    const size = sizes[index] ?? 1;
     const first = steps[0];
     if (!first) continue;
     earliest = Math.min(earliest, Math.max(first.t, start));
     let previous = valueAt(steps, start);
     for (const step of steps) {
       if (step.t <= start || step.t > now) continue;
-      if (previous !== null && step.v > previous) used += step.v - previous;
+      if (previous !== null && step.v > previous) used += size * (step.v - previous);
       previous = step.v;
     }
   }
@@ -288,18 +300,25 @@ export function burnRate(series: Step[][], now: number, windowMs: number): Burn 
 }
 
 /** Pool percent used per hour in fixed bins, for the drain-rate view. */
-export function drainSeries(series: Step[][], from: number, now: number, binMs = HOUR): Vertex[] {
+export function drainSeries(
+  series: Step[][],
+  from: number,
+  now: number,
+  sizes: number[] = [],
+  binMs = HOUR,
+): Vertex[] {
   const starts = series.map((steps) => steps[0]?.t ?? now);
   const begin = Math.max(from, Math.min(...starts, now));
   const out: Vertex[] = [];
   for (let binStart = Math.floor(begin / binMs) * binMs; binStart < now; binStart += binMs) {
     const binEnd = Math.min(binStart + binMs, now);
     let used = 0;
-    for (const steps of series) {
+    for (const [index, steps] of series.entries()) {
+      const size = sizes[index] ?? 1;
       let previous = valueAt(steps, binStart);
       for (const step of steps) {
         if (step.t <= binStart || step.t > binEnd) continue;
-        if (previous !== null && step.v > previous) used += step.v - previous;
+        if (previous !== null && step.v > previous) used += size * (step.v - previous);
         previous = step.v;
       }
     }
@@ -328,6 +347,7 @@ type Simulated = {
   resetsAt: number | null;
   deadline: number | null;
   reserve: number;
+  size: number;
 };
 
 /** The earliest moment an account's unused allowance would be lost, as the hub ranks it. */
@@ -377,8 +397,10 @@ export function project(
     resetsAt: account.resetsAt,
     deadline: deadlineOf(account, now),
     reserve: account.reserve,
+    size: account.size,
   }));
-  const remaining = () => accounts.reduce((sum, account) => sum + (100 - account.used), 0);
+  const remaining = () =>
+    accounts.reduce((sum, account) => sum + account.size * (100 - account.used), 0);
   const projection: Projection = {
     line: [],
     accounts: {},
@@ -409,8 +431,9 @@ export function project(
         break;
       }
       if (choice.intoReserve) projection.reserveReached ??= t;
-      const take = Math.min(demand, choice.room);
-      choice.account.used += take;
+      // Demand and room are in pool points; an account fills at 1/size of that.
+      const take = Math.min(demand, choice.room * choice.account.size);
+      choice.account.used += take / choice.account.size;
       demand -= take;
       if (choice.account.resetsAt === null) {
         // An unused limit starts its week when it is first used.
@@ -428,8 +451,12 @@ export function project(
     for (const account of accounts) {
       if (account.resetsAt === null || account.resetsAt > t) continue;
       if (account.used > 0) {
-        projection.nextReset ??= { t, gain: account.used, authIndex: account.authIndex };
-        gain += account.used;
+        projection.nextReset ??= {
+          t,
+          gain: account.used * account.size,
+          authIndex: account.authIndex,
+        };
+        gain += account.used * account.size;
       }
       account.used = 0;
       account.resetsAt += WEEK;

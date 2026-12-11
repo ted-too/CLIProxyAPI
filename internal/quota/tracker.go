@@ -46,6 +46,8 @@ type Tracker struct {
 	inflight  map[string]bool
 	attempted map[string]time.Time
 	burn      map[string]*burnState
+	// sizes holds the owner-set plan size of each credential; see sizes.go.
+	sizes map[string]float64
 	// history holds recent days of usage readings; see history.go.
 	history      map[string]dayHistory
 	historyLast  map[string]HistoryPoint
@@ -65,6 +67,7 @@ func NewTracker(sources ...Source) *Tracker {
 		inflight:     make(map[string]bool),
 		attempted:    make(map[string]time.Time),
 		burn:         make(map[string]*burnState),
+		sizes:        make(map[string]float64),
 		history:      make(map[string]dayHistory),
 		historyLast:  make(map[string]HistoryPoint),
 		historyDirty: make(map[string]bool),
@@ -109,6 +112,7 @@ func (t *Tracker) Start(ctx context.Context) {
 		if creds != nil {
 			t.restore(ctx, creds.List())
 		}
+		t.restoreSizes(ctx)
 		t.startHistory(ctx)
 		first := make(chan struct{})
 		go func() {

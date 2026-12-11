@@ -165,14 +165,14 @@ export function LimitsTable({
 }) {
   const columns = columnsOf(rows, provider);
   const hasTrail = rows.some((row) => row.trail);
-  const template = `minmax(230px, 1.25fr) repeat(${Math.max(columns.length, 1)}, minmax(150px, 1fr))${hasTrail ? " 216px" : ""}`;
+  const template = `minmax(230px, 1.25fr) repeat(${Math.max(columns.length, 1)}, minmax(150px, 1fr))${hasTrail ? " 290px" : ""}`;
   const style = { gridTemplateColumns: template } as CSSProperties;
   return (
     <div className="overflow-x-auto">
       <div
         role="table"
         aria-label={heading}
-        style={{ minWidth: 230 + Math.max(columns.length, 1) * 158 + (hasTrail ? 190 : 0) }}
+        style={{ minWidth: 230 + Math.max(columns.length, 1) * 158 + (hasTrail ? 300 : 0) }}
       >
         <div role="row" className="grid items-end gap-x-7 border-b border-line pb-2" style={style}>
           <span role="columnheader" className="text-xs text-ink-subtle">

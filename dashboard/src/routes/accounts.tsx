@@ -16,7 +16,7 @@ import { LimitsTable, type LimitsRow } from "@/components/limits";
 import { Modal } from "@/components/modal";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
-import { BrandIcon, Empty, Pill, SmallButton } from "@/components/ui";
+import { BrandIcon, Empty, Pill, SmallButton, Tip } from "@/components/ui";
 import { api } from "@/lib/api";
 import { ago, maskLabel, parseTime, providerName } from "@/lib/format";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
@@ -69,6 +69,11 @@ function AccountsPage() {
     },
   });
   const clearCooldown = useMutation({ mutationFn: api.clearCooldown, onSettled: reload });
+  const setSize = useMutation({
+    mutationFn: ({ authIndex, size }: { authIndex: string; size: number }) =>
+      api.setSize(authIndex, size),
+    onSettled: () => client.invalidateQueries({ queryKey: quotaQuery.queryKey }),
+  });
 
   const files = credentials.data?.files ?? [];
   const readings = new Map(
@@ -104,6 +109,12 @@ function AccountsPage() {
       ),
       trail: (
         <>
+          <PlanSize
+            value={reading?.size ?? 1}
+            label={label}
+            disabled={!reading || setSize.isPending}
+            onChange={(size) => setSize.mutate({ authIndex: credential.auth_index, size })}
+          />
           {reading?.action?.url && <SmallButton href={reading.action.url}>Open Google</SmallButton>}
           {resting && (
             <SmallButton
@@ -218,6 +229,42 @@ function AccountsPage() {
         <AddAccount open={adding} onClose={() => setAdding(false)} onAdded={reload} />
       </div>
     </Shell>
+  );
+}
+
+const PLAN_SIZES = [1, 5, 10, 20];
+
+/** How big this account's plan is, so accounts of different plans add up in one unit. */
+function PlanSize({
+  value,
+  label,
+  disabled,
+  onChange,
+}: {
+  value: number;
+  label: string;
+  disabled: boolean;
+  onChange: (size: number) => void;
+}) {
+  const sizes = PLAN_SIZES.includes(value)
+    ? PLAN_SIZES
+    : [...PLAN_SIZES, value].toSorted((a, b) => a - b);
+  return (
+    <Tip text="Plan size. A 5x plan counts five times a base plan in the pool.">
+      <select
+        aria-label={`Plan size of ${label}`}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(Number(event.target.value))}
+        className="h-[35px] cursor-pointer rounded-[10px] border border-line bg-transparent px-2.5 text-[13.5px] font-medium tabular-nums text-ink outline-none hover:border-line-strong focus-visible:ring-2 focus-visible:ring-line-strong disabled:cursor-default disabled:opacity-50"
+      >
+        {sizes.map((size) => (
+          <option key={size} value={size}>
+            {size}×
+          </option>
+        ))}
+      </select>
+    </Tip>
   );
 }
 

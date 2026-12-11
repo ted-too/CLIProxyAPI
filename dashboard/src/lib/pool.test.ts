@@ -182,6 +182,7 @@ function account(
     reserve: 2,
     weekly: [],
     session: [],
+    size: 1,
     windows: [],
     provider: "claude",
     banked: [],
@@ -406,5 +407,31 @@ describe("projection", () => {
     expect(projection.firstEmpty).toBeNull();
     expect(projection.events).toEqual([{ t: NOW + DAY, gain: 30 }]);
     expect(projection.line.at(-1)?.v).toBe(100);
+  });
+});
+
+describe("plan sizes", () => {
+  it("counts a larger plan for more of the pool", () => {
+    const big = [
+      { t: NOW - 4 * HOUR, v: 50 },
+      { t: NOW - 2 * HOUR, v: 60 },
+    ];
+    const small = [{ t: NOW - 4 * HOUR, v: 50 }];
+    const { points } = poolSeries([big, small], NOW - 10 * HOUR, NOW, [10, 5]);
+    // Half of a 10x and half of a 5x: 750 of 1500.
+    expect(points[0]).toEqual({ t: NOW - 4 * HOUR, remaining: 750, capacity: 1500 });
+    expect(points.at(-1)?.remaining).toBe(650);
+    // Ten points of the 10x in four hours is 100 pool points: 25 an hour.
+    expect(burnRate([big, small], NOW, 4 * HOUR, [10, 5]).perHour).toBeCloseTo(25);
+  });
+
+  it("drains a small plan faster for the same work", () => {
+    const small = project([account("small", 0, DAY, { size: 5 })], 10, NOW, NOW + 2 * HOUR);
+    const large = project([account("large", 0, DAY, { size: 10 })], 10, NOW, NOW + 2 * HOUR);
+    // Twenty pool points of work: 4% of the 5x, 2% of the 10x.
+    expect(small.accounts["small"]?.at(-1)?.v).toBeCloseTo(96);
+    expect(large.accounts["large"]?.at(-1)?.v).toBeCloseTo(98);
+    expect(small.line[0]?.v).toBe(500);
+    expect(large.line.at(-1)?.v).toBeCloseTo(980);
   });
 });

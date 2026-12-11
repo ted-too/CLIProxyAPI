@@ -131,6 +131,7 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 		w.ReservePercent = math.Round(reserveFor(w.Kind, state.paceAt(now))*10) / 10
 	}
 	snapshot.Windows = windows
+	snapshot.Size = t.sizeLocked(authID)
 	return snapshot, true
 }
 

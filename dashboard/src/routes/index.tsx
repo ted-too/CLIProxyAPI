@@ -282,8 +282,9 @@ function QuotaPage() {
               How these numbers work
             </summary>
             <p className="mt-2 max-w-[90ch]">
-              Each account's weekly limit counts as 100%. The hub reads a provider when a
-              conversation uses an account or when you open this page, at most every{" "}
+              Each account's weekly limit counts as 100% times its plan size (set on the Accounts
+              page), so a 10x and a 5x make 1500%. The hub reads a provider when a conversation uses
+              an account or when you open this page, at most every{" "}
               {Math.round(report.min_refresh_interval_seconds / 60)} minutes per account, never
               while idle. Projections assume a steady burn rate, follow the routing order, and leave
               out banked resets and 5-hour limits.

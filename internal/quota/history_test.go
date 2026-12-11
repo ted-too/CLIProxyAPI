@@ -230,3 +230,43 @@ func TestLiveWholePercentsDoNotUndoAFinerReading(t *testing.T) {
 		t.Fatalf("figure for a new window not taken: %v", got)
 	}
 }
+
+func TestPlanSizesAreSetByTheOwnerAndSurviveARestart(t *testing.T) {
+	if errConfigure := kvstore.ConfigureLocal(true, filepath.Join(t.TempDir(), "kv.db")); errConfigure != nil {
+		t.Fatalf("configure kv: %v", errConfigure)
+	}
+	t.Cleanup(func() { _ = kvstore.ShutdownLocal() })
+	ctx := context.Background()
+	big := &coreauth.Auth{ID: "claude-big", Provider: "claude"}
+	small := &coreauth.Auth{ID: "claude-small", Provider: "claude"}
+	creds := &fakeCreds{auths: []*coreauth.Auth{big, small}}
+
+	first := NewTracker()
+	first.Bind(creds, nil)
+	reading(first, big.ID, testNow, weekly(10, "2026-12-14T07:00:00Z"))
+	reading(first, small.ID, testNow, weekly(10, "2026-12-14T07:00:00Z"))
+	if errSet := first.SetSize(ctx, big.EnsureIndex(), 10); errSet != nil {
+		t.Fatalf("set size: %v", errSet)
+	}
+	if errSet := first.SetSize(ctx, big.EnsureIndex(), 0); errSet == nil {
+		t.Fatal("a size of zero must be refused")
+	}
+	if errSet := first.SetSize(ctx, "no-such-index", 5); errSet == nil {
+		t.Fatal("an unknown credential must be refused")
+	}
+	sizes := map[string]float64{}
+	for _, s := range first.Snapshots() {
+		sizes[s.AuthID] = s.Size
+	}
+	if sizes[big.ID] != 10 || sizes[small.ID] != DefaultSize {
+		t.Fatalf("sizes %+v", sizes)
+	}
+
+	second := NewTracker()
+	second.Bind(creds, nil)
+	second.Start(ctx)
+	reading(second, big.ID, testNow, weekly(10, "2026-12-14T07:00:00Z"))
+	if got := second.Snapshots(); len(got) == 0 || got[0].Size != 10 {
+		t.Fatalf("size after a restart %+v", got)
+	}
+}

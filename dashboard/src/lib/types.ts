@@ -28,6 +28,8 @@ export type QuotaAccount = {
   provider: string;
   label: string;
   plan?: string;
+  /** Plan size the owner set: 5 for a "5x" plan; 1 when unset. */
+  size?: number;
   checked_at: string;
   usage_at: string;
   error?: string;
