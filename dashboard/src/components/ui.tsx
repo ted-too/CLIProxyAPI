@@ -111,7 +111,8 @@ export function Tip({
   className,
   tabStop = true,
 }: {
-  text: string;
+  /** A sentence, or a few short lines. */
+  text: ReactNode;
   children: ReactNode;
   className?: string;
   /** False when what is inside can take focus itself, such as a link. */

@@ -21,16 +21,9 @@ import { problemKind } from "@/components/problems";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
 import { BrandIcon, ButtonLabel, Empty, Loading, Pill, Tip } from "@/components/ui";
-import {
-  ACTIVE_MS,
-  addUp,
-  groupConversations,
-  nextInLine,
-  splitShort,
-  unrecovered,
-} from "@/lib/activity";
+import { ACTIVE_MS, addUp, groupConversations, splitShort, unrecovered } from "@/lib/activity";
 import { api } from "@/lib/api";
-import { ago, compact, maskLabel, parseTime, percent } from "@/lib/format";
+import { ago, compact, maskLabel, modelName, parseTime, percent } from "@/lib/format";
 import { activityQuery, credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import type { CacheTally, LiveConversation, Problem } from "@/lib/types";
@@ -81,14 +74,15 @@ function shortId(sessionId: string): string {
   return sessionId.slice(sessionId.lastIndexOf(":") + 1).slice(0, 8);
 }
 
-/** Why a conversation cannot be moved, when it cannot; empty when it can. */
-function fixedWhy(conversation: LiveConversation, next: string | undefined): string {
-  // A move strips an Antigravity conversation's thought signatures, so the hub only moves one itself.
-  if (conversation.provider === "antigravity")
-    return "Antigravity conversations move only when their account runs out.";
-  const current = conversation.bound_auth_index || conversation.auth_index;
-  if (next !== undefined && next === current) return "Already on the account first in line.";
-  return "";
+/** Why a conversation cannot be moved, when the hub says it cannot; empty when it can. */
+function fixedWhy(conversation: LiveConversation, name: (authIndex: string) => string): string {
+  if (!conversation.fixed) return "";
+  if (conversation.fixed === "only_account") {
+    const current = conversation.bound_auth_index || conversation.auth_index;
+    return `Only ${name(current)} has ${modelName(conversation.model) || "this model"}.`;
+  }
+  if (conversation.fixed === "no_room") return "No other account has room for it.";
+  return "It has nowhere else to go.";
 }
 
 function ActivityPage() {
@@ -127,8 +121,6 @@ function ActivityPage() {
   }, [credentials.data, quota.data]);
   const name = (authIndex: string) =>
     authIndex ? maskLabel(labels.get(authIndex) ?? authIndex.slice(0, 8), showEmails) : "Unknown";
-  const nextFor = (conversation: LiveConversation) =>
-    nextInLine(quota.data, conversation.provider, conversation.model)?.auth_index;
 
   const conversations = activity.data?.conversations ?? [];
   const problems = activity.data?.problems ?? [];
@@ -258,7 +250,12 @@ function ActivityPage() {
                             highlighted={focus === group.main.session_id}
                             open={isOpen}
                             onToggle={() => toggle(group.main.session_id)}
-                            fixed={fixedWhy(group.main, nextFor(group.main))}
+                            fixed={fixedWhy(group.main, name)}
+                            moveTip={
+                              group.main.move_to
+                                ? `Move to ${name(group.main.move_to)}`
+                                : "Move to another account"
+                            }
                             onMove={() => {
                               release.reset();
                               setMoving(group.main);
@@ -380,7 +377,7 @@ function ActivityPage() {
       {moving && (
         <MoveDialog
           conversation={moving}
-          next={nextFor(moving)}
+          next={moving.move_to}
           name={name}
           busy={release.isPending}
           error={release.error?.message}
@@ -425,6 +422,7 @@ function ConversationRow({
   brand = false,
   highlighted = false,
   fixed = "",
+  moveTip = "Move to another account",
   onMove,
 }: {
   conversation: LiveConversation;
@@ -446,6 +444,8 @@ function ConversationRow({
   highlighted?: boolean;
   /** Why it cannot be moved; empty when it can. */
   fixed?: string;
+  /** What the move button says it will do. */
+  moveTip?: string;
   onMove?: () => void;
 }) {
   const isActive = last !== null && now - last <= ACTIVE_MS;
@@ -554,7 +554,7 @@ function ConversationRow({
       </td>
       <td className={`text-right ${child ? "py-2" : "py-3"}`}>
         {onMove && (
-          <Tip text={fixed || "Move: route its next request afresh."} tabStop={false}>
+          <Tip text={fixed || moveTip} tabStop={false}>
             <button
               type="button"
               className="icon-btn press text-ink-muted disabled:pointer-events-none disabled:opacity-35"
@@ -750,8 +750,8 @@ function MoveDialog({
     (conversation.total.requests > 0
       ? conversation.total.input_tokens / conversation.total.requests
       : 0);
-  // The hub's order is a forecast: ties and accounts that rest can send it elsewhere.
-  const where = next ? `From ${name(current)}, likely to ${name(next)}.` : `Off ${name(current)}.`;
+  // Where the hub would send it now; an account that rests in the meantime can change that.
+  const where = next ? `From ${name(current)} to ${name(next)}.` : `Off ${name(current)}.`;
   return (
     <Modal
       open

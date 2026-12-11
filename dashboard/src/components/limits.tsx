@@ -14,6 +14,8 @@ import {
 import type { QuotaHold, QuotaWindow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { Tip } from "./ui";
+
 /** What a provider's own models are called when a limit covers "everything but" some others. */
 const OWN_MODELS: Record<string, string> = { antigravity: "Gemini" };
 
@@ -46,6 +48,63 @@ export function holdSentence(hold: QuotaHold): string {
   const count = hold.conversations === 1 ? "a live" : `${hold.conversations} live`;
   const noun = hold.conversations === 1 ? "conversation" : "conversations";
   return `The last ${percent(hold.percent, 0)} is kept for ${count} ${listOf(hold.models.map(modelName))} ${noun}, which no other account can serve.`;
+}
+
+/** One line of a bar's legend: the tick as it is drawn on the bar, and what it marks. */
+function Mark({
+  tone,
+  pin = false,
+  children,
+}: {
+  tone: string;
+  /** The hold's tick has a head, so it is not taken for the reserve's. */
+  pin?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <span className="flex items-start gap-2.5">
+      <span aria-hidden className={cn("relative mt-1 h-3 w-0.5 shrink-0 rounded-full", tone)}>
+        {pin && (
+          <span
+            className={cn("absolute -top-1 left-1/2 size-1.5 -translate-x-1/2 rounded-full", tone)}
+          />
+        )}
+      </span>
+      <span>{children}</span>
+    </span>
+  );
+}
+
+/** What a limit's bar shows: how much is left, and what each tick on it marks. */
+function LimitTip({
+  window,
+  left,
+  hold,
+}: {
+  window: QuotaWindow;
+  left: number;
+  hold: QuotaHold | undefined;
+}) {
+  const reserve = window.reserve_percent ?? 0;
+  return (
+    <span className="flex flex-col gap-1.5">
+      <span>
+        {window.label}: {percent(left, 0)} left
+      </span>
+      {reserve > 0 && (
+        <Mark tone="bg-white/50">
+          Reserve {percent(reserve, 0)}. Below it, new conversations go to other accounts
+          {window.pace_from ? ". Sized from another account's pace" : ""}.
+        </Mark>
+      )}
+      {hold && (
+        <Mark tone="bg-white" pin>
+          Hold {percent(hold.percent, 0)}. Kept for {listOf(hold.models.map(modelName))}, which only
+          this account has. Below it, other models move away.
+        </Mark>
+      )}
+    </span>
+  );
 }
 
 type Column = { id: string; name: string };
@@ -102,44 +161,51 @@ function LimitCell({
         </span>
         {tight && <ShieldAlert aria-label="In reserve" size={12} className="text-warning" />}
       </div>
-      <div
-        role="meter"
-        aria-label={`${name} limit, percent left`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(left)}
-        title={`${window.label}: ${percent(used)} used. The hub keeps the last ${percent(reserve, 0)} in reserve${window.pace_from ? ", sized from another account's pace and the plan sizes" : ""}.${hold ? ` ${holdSentence(hold)}` : ""}`}
-        className={cn(
-          "relative mt-1.5 h-1.5 rounded-full",
-          empty ? "text-critical" : tight ? "text-warning" : "",
-        )}
-        style={empty || tight ? undefined : { color }}
+      {/* The padding gives the thin bar a taller place to point at. */}
+      <Tip
+        text={<LimitTip window={window} left={left} hold={hold} />}
+        className="mt-0.5 flex w-full rounded-full py-1"
       >
-        <span aria-hidden className="absolute inset-0 rounded-full bg-current opacity-15" />
         <span
-          aria-hidden
-          className="absolute inset-y-0 left-0 rounded-full bg-current"
-          style={{ width: `${left}%` }}
-        />
-        {/* Where the hub stops sending new conversations here. */}
-        {reserve > 0 && !empty && (
+          role="meter"
+          aria-label={`${name} limit, percent left`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(left)}
+          className={cn(
+            "relative h-1.5 w-full rounded-full",
+            empty ? "text-critical" : tight ? "text-warning" : "",
+          )}
+          style={empty || tight ? undefined : { color }}
+        >
+          <span aria-hidden className="absolute inset-0 rounded-full bg-current opacity-15" />
           <span
             aria-hidden
-            className="absolute -inset-y-1 w-0.5 rounded-full bg-ink-muted"
-            style={{ left: `${reserve}%` }}
+            className="absolute inset-y-0 left-0 rounded-full bg-current"
+            style={{ width: `${left}%` }}
           />
-        )}
-        {/* Where models other accounts can serve stop coming here. */}
-        {hold && hold.percent > reserve && !empty && (
-          <span
-            aria-hidden
-            className="absolute -inset-y-1 w-0.5 rounded-full bg-ink"
-            style={{ left: `${hold.percent}%` }}
-          />
-        )}
-      </div>
+          {/* Where the hub stops sending new conversations here. */}
+          {reserve > 0 && !empty && (
+            <span
+              aria-hidden
+              className="absolute -inset-y-1 w-0.5 rounded-full bg-ink-muted"
+              style={{ left: `${reserve}%` }}
+            />
+          )}
+          {/* Where models other accounts can serve stop coming here. */}
+          {hold && !empty && (
+            <span
+              aria-hidden
+              className="absolute -inset-y-1 w-0.5 rounded-full bg-ink"
+              style={{ left: `${hold.percent}%` }}
+            >
+              <span className="absolute -top-0.5 left-1/2 size-1.5 -translate-x-1/2 rounded-full bg-ink" />
+            </span>
+          )}
+        </span>
+      </Tip>
       <div
-        className="mt-1 flex items-center gap-1 truncate text-[11px] tabular-nums text-ink-subtle"
+        className="flex items-center gap-1 truncate text-[11px] tabular-nums text-ink-subtle"
         title={
           started && reset !== null
             ? `Refills ${formatMoment(reset)}, ${relative(reset, now)}`

@@ -1,5 +1,4 @@
-import { appliesTo } from "./pool";
-import type { CacheTally, LiveConversation, Problem, QuotaReport, RankedAccount } from "./types";
+import type { CacheTally, LiveConversation, Problem } from "./types";
 
 const MINUTE = 60_000;
 
@@ -23,26 +22,6 @@ export function failingNow(failing: Record<string, number> | null | undefined): 
   const kinds = Object.entries(failing ?? {}).filter(([, count]) => count > 0);
   const total = kinds.reduce((sum, [, count]) => sum + count, 0);
   return total >= FAILING_MIN ? kinds.toSorted((a, b) => b[1] - a[1]) : [];
-}
-
-/**
- * The account a conversation would go to if it were routed afresh: the first
- * in the hub's order for its model that can take work. Undefined when the hub
- * has no order for it or none has room.
- */
-export function nextInLine(
-  report: QuotaReport | undefined,
-  provider: string,
-  model: string,
-): RankedAccount | undefined {
-  const groups = (report?.routing ?? []).filter((routing) => routing.provider === provider);
-  // A group named for some models wins over the provider's default group.
-  const group =
-    groups.find(
-      (routing) =>
-        (routing.models ?? []).length > 0 && appliesTo({ models: routing.models }, model),
-    ) ?? groups.find((routing) => (routing.models ?? []).length === 0);
-  return group?.order.find((entry) => !entry.blocked);
 }
 
 /** A conversation with the side conversations started from it, such as its subagents. */

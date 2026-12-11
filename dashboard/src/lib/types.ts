@@ -239,6 +239,10 @@ export type LiveConversation = {
   /** Set when the hub can see which account routing holds it on: where its next request goes. Unset does not mean it is free. */
   bound: boolean;
   bound_auth_index?: string;
+  /** The account a move would send it to, by the hub's routing order. */
+  move_to?: string;
+  /** Why it cannot be moved, when it cannot: no other account has its model, or none of those has quota left. */
+  fixed?: "only_account" | "no_room" | (string & {});
   started_at: string;
   last_at: string;
   moves: number;
