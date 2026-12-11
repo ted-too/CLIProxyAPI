@@ -70,6 +70,7 @@ export type RoutingBasis =
   | "exhausted"
   | "near_limit"
   | "held"
+  | "unstarted"
   | "unknown";
 
 export type RankedAccount = {

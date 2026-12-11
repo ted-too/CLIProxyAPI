@@ -299,7 +299,11 @@ export function ProviderSection({
               <Pill
                 tone="info"
                 icon={<ArrowRight aria-hidden size={12} />}
-                tip="The next new conversation goes to this account."
+                tip={
+                  basis === "unstarted"
+                    ? "Its weekly clock has not started. The next new conversation goes here to start it."
+                    : "The next new conversation goes to this account."
+                }
               >
                 Next
               </Pill>
