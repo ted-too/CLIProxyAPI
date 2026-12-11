@@ -167,9 +167,7 @@ another credential can serve:
   after accounts inside their ordinary reserve and after exhausted ones.
 - A conversation bound to the held account is let go when its request
   finishes, as the release endpoint does, so its next request lands on
-  another account and sends its prompt uncached once. Antigravity
-  conversations stay where they are: a move strips their thought signatures,
-  so they move only when their account cannot serve them.
+  another account and sends its prompt uncached once.
 - When every other account is out, the hub refuses those models with a 429
   and a `Retry-After`, and the exclusive conversations keep the share.
   `refuseWhenOnlyHeld` in `selector_soonest_reset.go` turns the refusal off,
@@ -392,7 +390,10 @@ Asks no provider.
   the dashboard folds those under their parent),
   `bound` and `bound_auth_index` (where session affinity sends its next
   request, when the lookup can see it: bindings made under a client scope
-  are not visible to it, so `bound: false` does not mean free), `started_at`, `last_at`, `moves`,
+  are not visible to it, so `bound: false` does not mean free), `move_to`
+  (the credential a move would send it to) or `fixed` (why it cannot be
+  moved: `only_account` when no other account can serve its model, `no_room`
+  when none of those has quota left for it), `started_at`, `last_at`, `moves`,
   `resent_tokens`, `verdict` and `cold_requests` (as in the cache report),
   `total`. Only finished requests
   are seen, so a conversation in the middle of a long answer shows the time
@@ -406,14 +407,26 @@ Asks no provider.
 
 ### `POST /v8/management/routing/conversations/release`
 
-Body: `{"session_id": "..."}`. Lets a conversation go from its credential: the
-session-affinity binding is dropped and routing stops preferring the
-credential that served it, for every request that began before the call, so
-one still running cannot send it back. Its next request is routed afresh and
-sends its prompt uncached if it lands elsewhere. Antigravity conversations
-are refused with 409: a move strips the thought signatures their earlier
-accounts produced, so the router moves one only when its account cannot serve
-it.
+Body: `{"session_id": "..."}`. Moves a conversation off its credential. The
+session-affinity binding is dropped, and its next request goes to another
+credential: the first in routing order, other than the one it was on, that
+serves its model and has quota left for it. An account inside its ordinary
+reserve counts; one that is used up, or is holding what it has left for work
+only it can serve, does not. A request still running when the call is made
+cannot send it back. The answer carries `move_to`, the credential the hub
+expects it to land on.
+
+The next request sends its prompt uncached. An Antigravity conversation also
+loses the thought signatures its earlier accounts produced, as it does when
+it moves because an account ran out.
+
+A conversation with nowhere to go is refused with 409 and a `reason`:
+`only_account` or `no_room`, the same codes the activity report gives as
+`fixed`. The rule is the same for every provider.
+
+Code: `quota.Tracker.MoveTarget` (`internal/quota/move.go`), and
+`withoutReleased` in `selector_soonest_reset.go`, which keeps the next pick
+off the credential the conversation left.
 
 ## Keeping up with upstream
 

@@ -306,10 +306,7 @@ func (h *heldWork) holdOn(w Window, pace float64) *Hold {
 // lands where there is room.
 func (t *Tracker) moveIfHeld(auth *coreauth.Auth, record usage.Record) {
 	session := strings.TrimSpace(record.SessionID)
-	// A move strips the thought signatures an Antigravity conversation's
-	// earlier accounts produced, so those move only when their account
-	// cannot serve them.
-	if session == "" || providerKey(auth) == "antigravity" {
+	if session == "" {
 		return
 	}
 	t.mu.RLock()

@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/cachehealth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/problems"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 )
@@ -49,6 +50,9 @@ func (h *Handler) GetActivity(c *gin.Context) {
 			}
 		}
 	}
+	for i := range live {
+		live[i].MoveTo, live[i].Fixed = quota.Default().MoveTarget(live[i].Provider, live[i].Model, currentAccount(live[i]), now)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"generated_at":   now.UTC(),
 		"window_minutes": minutes,
@@ -75,15 +79,32 @@ func boundedQuery(c *gin.Context, name string, fallback, max int) (int, bool) {
 	return parsed, true
 }
 
-// ReleaseConversation lets a conversation go from the credential it is on:
-// its session-affinity binding is dropped and routing stops preferring the
-// credential that served it last, so its next request is routed afresh. The
+// currentAccount is the credential a conversation is on: the one routing
+// holds it on when that is known, else the one that served it last.
+func currentAccount(conversation cachehealth.LiveConversation) string {
+	if conversation.BoundAuthIndex != "" {
+		return conversation.BoundAuthIndex
+	}
+	return conversation.AuthIndex
+}
+
+// fixedMessages say why a conversation cannot be moved, by quota.Fixed* code.
+var fixedMessages = map[string]string{
+	quota.FixedOnlyAccount: "no other account can serve this conversation's model",
+	quota.FixedNoRoom:      "no other account has quota left for this conversation",
+}
+
+// ReleaseConversation moves a conversation off the credential it is on: its
+// session-affinity binding is dropped and its next request is routed to
+// another credential, the first in routing order that can take it. The
 // request in flight, if any, is not touched. The next request sends its
-// prompt uncached when it lands on a different credential.
+// prompt uncached, and an Antigravity conversation also loses the thought
+// signatures its earlier accounts produced.
 //
-// Antigravity conversations are refused: a move strips the thought
-// signatures the conversation's earlier accounts produced, so the router
-// moves one only when its account cannot serve it.
+// A conversation that has nowhere to go is refused with 409 and a "reason":
+// "only_account" when no other account can serve its model, "no_room" when
+// none of those has quota left for it. The activity report says the same
+// beforehand, as "fixed".
 //
 // Body: {"session_id": "..."}.
 func (h *Handler) ReleaseConversation(c *gin.Context) {
@@ -103,10 +124,17 @@ func (h *Handler) ReleaseConversation(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "session_id is required"})
 		return
 	}
-	provider, known := cachehealth.Default().ProviderOf(raw)
-	if known && strings.EqualFold(provider, "antigravity") {
-		c.JSON(http.StatusConflict, gin.H{"error": "Antigravity conversations move only when their account runs out"})
-		return
+	conversation, known := cachehealth.Default().Conversation(raw)
+	moveTo := ""
+	if known {
+		if auth, status := h.authManager.LookupSessionAffinity(conversation.Provider, conversation.Model, conversation.SessionID); status == "bound" && auth != nil {
+			conversation.BoundAuthIndex = strings.TrimSpace(auth.EnsureIndex())
+		}
+		var fixed string
+		if moveTo, fixed = quota.Default().MoveTarget(conversation.Provider, conversation.Model, currentAccount(conversation), time.Now()); fixed != "" {
+			c.JSON(http.StatusConflict, gin.H{"error": fixedMessages[fixed], "reason": fixed})
+			return
+		}
 	}
 	cachehealth.Default().Release(raw)
 	// A conversation with no finished request yet is bound without being
@@ -122,6 +150,7 @@ func (h *Handler) ReleaseConversation(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"status":        "ok",
 		"session_id":    raw,
+		"move_to":       moveTo,
 		"removed":       result.Removed,
 		"cache_removed": result.CacheRemoved,
 		"lcp_removed":   result.LCPRemoved,

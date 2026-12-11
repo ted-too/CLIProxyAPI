@@ -218,6 +218,10 @@ type session struct {
 	// conversation belongs now, including one that was still running at the
 	// time and finished after.
 	ReleasedAt time.Time `json:"released_at"`
+	// ReleasedFrom is the credential it was on when it was let go. Until a
+	// request that began after the release has finished, routing sends it
+	// somewhere else.
+	ReleasedFrom string `json:"released_from,omitempty"`
 	// Parent is the conversation this one was started from, such as the one
 	// an agent's subagent belongs to; empty for a conversation of its own.
 	Parent string `json:"parent,omitempty"`
@@ -419,9 +423,55 @@ func (t *Tracker) Release(sessionID string) (provider string, known bool) {
 	if s == nil {
 		return "", false
 	}
+	// The credential of the model that carries it, as the report shows it.
+	var main *stream
+	for _, st := range s.Models {
+		if st != nil && (main == nil || st.Requests > main.Requests || (st.Requests == main.Requests && st.LastAt.After(main.LastAt))) {
+			main = st
+		}
+	}
+	if main != nil {
+		s.ReleasedFrom = main.LastAuth
+	}
 	s.ReleasedAt = t.now()
 	t.dirtySessions = true
 	return s.Provider, true
+}
+
+// ReleasedFrom implements auth.SessionHistorySource: the credential a
+// conversation was let go from, while it has not yet finished a request that
+// began after the release. That is what makes a move a move: the pick that
+// follows goes to another credential when one can take it.
+func (t *Tracker) ReleasedFrom(sessionID string) (string, bool) {
+	if t == nil || sessionID == "" {
+		return "", false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.sessions[sessionID]
+	if s == nil || s.ReleasedFrom == "" || s.ReleasedAt.IsZero() {
+		return "", false
+	}
+	for _, st := range s.Models {
+		if st != nil && st.LastAt.After(s.ReleasedAt) {
+			return "", false
+		}
+	}
+	return s.ReleasedFrom, true
+}
+
+// Conversation returns one known conversation as the activity report shows it.
+func (t *Tracker) Conversation(sessionID string) (LiveConversation, bool) {
+	if t == nil || sessionID == "" {
+		return LiveConversation{}, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.sessions[sessionID]
+	if s == nil {
+		return LiveConversation{}, false
+	}
+	return liveOf(s), true
 }
 
 // ProviderOf returns the provider of a known conversation.
@@ -458,11 +508,17 @@ type LiveConversation struct {
 	// request goes. Both are filled in by the management handler. The lookup
 	// does not see bindings made under a client scope, so false means
 	// unknown, not free.
-	Bound          bool      `json:"bound"`
-	BoundAuthIndex string    `json:"bound_auth_index,omitempty"`
-	StartedAt      time.Time `json:"started_at"`
-	LastAt         time.Time `json:"last_at"`
-	Moves          int64     `json:"moves"`
+	Bound          bool   `json:"bound"`
+	BoundAuthIndex string `json:"bound_auth_index,omitempty"`
+	// MoveTo is the credential a move would send it to, and Fixed is why it
+	// cannot be moved when it cannot: "only_account" when no other account
+	// can serve its model, "no_room" when none of those has quota left for
+	// it. Both are filled in by the management handler.
+	MoveTo    string    `json:"move_to,omitempty"`
+	Fixed     string    `json:"fixed,omitempty"`
+	StartedAt time.Time `json:"started_at"`
+	LastAt    time.Time `json:"last_at"`
+	Moves     int64     `json:"moves"`
 	// ResentTokens is the input sent uncached because of those moves.
 	ResentTokens int64 `json:"resent_tokens"`
 	// Verdict is how its cache is doing, as in the cache report: healthy,
@@ -500,31 +556,7 @@ func (t *Tracker) Live(now time.Time, window time.Duration) []LiveConversation {
 		if now.Sub(s.LastAt) > window {
 			continue
 		}
-		live := LiveConversation{
-			SessionID: s.ID, Provider: s.Provider, Model: s.LastModel, AuthIndex: s.LastAuthIndex,
-			ParentSessionID: s.Parent, ResentTokens: s.Resent, Verdict: verdictOf(s), Cold: s.Cold,
-			StartedAt: s.StartedAt.UTC(), LastAt: s.LastAt.UTC(), Moves: s.Moves, Total: s.Total.withRate(),
-		}
-		var main *stream
-		for model, st := range s.Models {
-			if st == nil {
-				continue
-			}
-			if main == nil || st.Requests > main.Requests || (st.Requests == main.Requests && st.LastAt.After(main.LastAt)) {
-				main, live.Model = st, model
-			}
-		}
-		if main != nil {
-			live.PromptTokens = main.LastInput
-			// State saved before the index was kept per model has none.
-			if main.LastAuthIndex != "" {
-				live.AuthIndex = main.LastAuthIndex
-			}
-		}
-		if live.AuthIndex == "" && len(s.Accounts) > 0 {
-			live.AuthIndex = s.Accounts[len(s.Accounts)-1]
-		}
-		out = append(out, live)
+		out = append(out, liveOf(s))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].LastAt.Equal(out[j].LastAt) {
@@ -533,6 +565,36 @@ func (t *Tracker) Live(now time.Time, window time.Duration) []LiveConversation {
 		return out[i].SessionID < out[j].SessionID
 	})
 	return out
+}
+
+// liveOf describes a conversation by the model that carries it. Callers
+// hold t.mu.
+func liveOf(s *session) LiveConversation {
+	live := LiveConversation{
+		SessionID: s.ID, Provider: s.Provider, Model: s.LastModel, AuthIndex: s.LastAuthIndex,
+		ParentSessionID: s.Parent, ResentTokens: s.Resent, Verdict: verdictOf(s), Cold: s.Cold,
+		StartedAt: s.StartedAt.UTC(), LastAt: s.LastAt.UTC(), Moves: s.Moves, Total: s.Total.withRate(),
+	}
+	var main *stream
+	for model, st := range s.Models {
+		if st == nil {
+			continue
+		}
+		if main == nil || st.Requests > main.Requests || (st.Requests == main.Requests && st.LastAt.After(main.LastAt)) {
+			main, live.Model = st, model
+		}
+	}
+	if main != nil {
+		live.PromptTokens = main.LastInput
+		// State saved before the index was kept per model has none.
+		if main.LastAuthIndex != "" {
+			live.AuthIndex = main.LastAuthIndex
+		}
+	}
+	if live.AuthIndex == "" && len(s.Accounts) > 0 {
+		live.AuthIndex = s.Accounts[len(s.Accounts)-1]
+	}
+	return live
 }
 
 func dateOf(at time.Time) string { return at.UTC().Format("2006-01-02") }

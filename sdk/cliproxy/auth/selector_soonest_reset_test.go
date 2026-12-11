@@ -173,6 +173,11 @@ func (f fakeHistory) LastCredential(sessionID string, _ time.Time) (string, bool
 	return authID, ok
 }
 
+func (f fakeHistory) ReleasedFrom(sessionID string) (string, bool) {
+	authID, ok := f["released:"+sessionID]
+	return authID, ok
+}
+
 func TestSoonestResetSelectorReturnsSessionToItsCredential(t *testing.T) {
 	source := &fakeOutlooks{outlooks: map[string]ResetOutlook{"a": dated(10 * time.Hour), "b": dated(90 * time.Hour)}}
 	session := func(id string) cliproxyexecutor.Options {
@@ -221,6 +226,23 @@ func TestSoonestResetSelectorReturnsSessionToItsCredential(t *testing.T) {
 	if got := pickID(t, gone, session("s1"), auths); got != "a" {
 		t.Fatalf("missing-credential pick = %q, want a", got)
 	}
+
+	// A conversation its owner moved off the first credential in line goes
+	// to another one, not back where it was...
+	source.set("b", dated(90*time.Hour))
+	moved := &SoonestResetSelector{Source: source, History: fakeHistory{"released:" + probe.seen: "a"}}
+	if got := pickID(t, moved, session("s1"), auths); got != "b" {
+		t.Fatalf("pick after a move off a = %q, want b", got)
+	}
+	// ...other conversations are ranked as usual...
+	if got := pickID(t, moved, session("s2"), auths); got != "a" {
+		t.Fatalf("another session after s1 moved = %q, want a", got)
+	}
+	// ...and with nothing to give anywhere else it stays where it was.
+	source.set("b", ResetOutlook{Known: true, Blocked: true, Basis: ResetBasisExhausted})
+	if got := pickID(t, moved, session("s1"), auths); got != "a" {
+		t.Fatalf("pick with no room elsewhere = %q, want a", got)
+	}
 }
 
 type probeHistory struct{ seen string }
@@ -229,6 +251,8 @@ func (p *probeHistory) LastCredential(sessionID string, _ time.Time) (string, bo
 	p.seen = sessionID
 	return "", false
 }
+
+func (p *probeHistory) ReleasedFrom(string) (string, bool) { return "", false }
 
 type modelOutlooks map[string]map[string]ResetOutlook
 

@@ -271,6 +271,13 @@ func TestLiveConversationsAndRelease(t *testing.T) {
 	if _, ok := tracker.LastCredential("s2", now); ok {
 		t.Fatal("a released conversation must not be held to its last credential")
 	}
+	// It is to go somewhere other than where it was.
+	if from, ok := tracker.ReleasedFrom("s2"); !ok || from != "a" {
+		t.Fatalf("released from %q %v, want a", from, ok)
+	}
+	if _, ok := tracker.ReleasedFrom("s1"); ok {
+		t.Fatal("a conversation nobody released is not to be sent away")
+	}
 	// A request that was already running when it was released, and a side
 	// call on another model that began before, finish afterwards. Neither
 	// may send the conversation back.
@@ -281,9 +288,16 @@ func TestLiveConversationsAndRelease(t *testing.T) {
 	if authID, ok := tracker.LastCredential("s2", now.Add(time.Second)); ok {
 		t.Fatalf("a request from before the release sent it back to %q", authID)
 	}
+	if from, ok := tracker.ReleasedFrom("s2"); !ok || from != "a" {
+		t.Fatalf("a request from before the release ended the move: %q %v", from, ok)
+	}
 	feedAll(tracker, claudeTurn("s2", "b", "claude-opus-5-5", now.Add(time.Minute), 100, 0, 20000))
 	if authID, ok := tracker.LastCredential("s2", now.Add(2*time.Minute)); !ok || authID != "b" {
 		t.Fatalf("after its next request: %q %v", authID, ok)
+	}
+	// Having moved, it may be routed anywhere again, back included.
+	if from, ok := tracker.ReleasedFrom("s2"); ok {
+		t.Fatalf("still kept away from %q after it moved", from)
 	}
 	// A request that began before the release and finishes last of all does
 	// not turn the clock back: the conversation stays where it went, and the

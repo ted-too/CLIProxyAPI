@@ -69,6 +69,9 @@ type SessionHistorySource interface {
 	// LastCredential returns the credential that most recently served the
 	// session, if that was recent enough for its cache to still be warm.
 	LastCredential(sessionID string, now time.Time) (authID string, ok bool)
+	// ReleasedFrom returns the credential the session's owner just moved it
+	// off, until the session has finished a request that began after that.
+	ReleasedFrom(sessionID string) (authID string, ok bool)
 }
 
 // SoonestResetSelector sends new sessions to the credential whose unused
@@ -102,6 +105,7 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 	}
 	available = preferCodexWebsocketAuths(ctx, provider, available)
 	limited := outlookModel(model, opts)
+	available = s.withoutReleased(limited, opts, available, now)
 	if previous := s.previousCredential(limited, opts, available, now); previous != nil {
 		return previous, nil
 	}
@@ -188,17 +192,64 @@ func outlookModel(model string, opts cliproxyexecutor.Options) string {
 	return strings.TrimSpace(requested)
 }
 
+// historySession is the session history is asked about: the one named in
+// the request, when there is a history and a choice to make.
+func (s *SoonestResetSelector) historySession(opts cliproxyexecutor.Options, available []*Auth) string {
+	if s == nil || s.History == nil || len(available) < 2 {
+		return ""
+	}
+	info, ok := cliproxysession.ExtractSessionInfo(opts.Headers, opts.OriginalRequest, opts.Metadata)
+	if !ok || info.ClientType == "lcp" {
+		return ""
+	}
+	return info.SessionID
+}
+
+// spent reports whether a credential has nothing to give the model: it is
+// used up, or keeps what it has left for work only it can serve.
+func (s *SoonestResetSelector) spent(candidate *Auth, model string, now time.Time) bool {
+	if s == nil || s.Source == nil {
+		return false
+	}
+	outlook := s.Source.ResetOutlook(candidate, model, now)
+	return outlook.Known && outlook.Blocked && (outlook.Basis == ResetBasisExhausted || outlook.Basis == ResetBasisHeld)
+}
+
+// withoutReleased drops the credential the session's owner just moved it
+// off, so a move goes somewhere else. The credential stays a candidate when
+// none of the others has anything to give.
+func (s *SoonestResetSelector) withoutReleased(model string, opts cliproxyexecutor.Options, available []*Auth, now time.Time) []*Auth {
+	sessionID := s.historySession(opts, available)
+	if sessionID == "" {
+		return available
+	}
+	from, released := s.History.ReleasedFrom(sessionID)
+	if !released {
+		return available
+	}
+	rest := make([]*Auth, 0, len(available))
+	room := false
+	for _, candidate := range available {
+		if candidate.ID == from {
+			continue
+		}
+		rest = append(rest, candidate)
+		room = room || !s.spent(candidate, model, now)
+	}
+	if !room || len(rest) == len(available) {
+		return available
+	}
+	return rest
+}
+
 // previousCredential returns the candidate that last served this request's
 // session, when history knows one and it can still take work.
 func (s *SoonestResetSelector) previousCredential(model string, opts cliproxyexecutor.Options, available []*Auth, now time.Time) *Auth {
-	if s == nil || s.History == nil || len(available) < 2 {
+	sessionID := s.historySession(opts, available)
+	if sessionID == "" {
 		return nil
 	}
-	info, ok := cliproxysession.ExtractSessionInfo(opts.Headers, opts.OriginalRequest, opts.Metadata)
-	if !ok || info.SessionID == "" || info.ClientType == "lcp" {
-		return nil
-	}
-	authID, known := s.History.LastCredential(info.SessionID, now)
+	authID, known := s.History.LastCredential(sessionID, now)
 	if !known {
 		return nil
 	}
@@ -206,12 +257,10 @@ func (s *SoonestResetSelector) previousCredential(model string, opts cliproxyexe
 		if candidate.ID != authID {
 			continue
 		}
-		if s.Source != nil {
-			// An exhausted credential cannot take it back, and one keeping its
-			// remaining quota for exclusive work should not.
-			if outlook := s.Source.ResetOutlook(candidate, model, now); outlook.Known && outlook.Blocked && (outlook.Basis == ResetBasisExhausted || outlook.Basis == ResetBasisHeld) {
-				return nil
-			}
+		// An exhausted credential cannot take it back, and one keeping its
+		// remaining quota for exclusive work should not.
+		if s.spent(candidate, model, now) {
+			return nil
 		}
 		return candidate
 	}
