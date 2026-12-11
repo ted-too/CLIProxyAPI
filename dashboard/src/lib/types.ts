@@ -12,6 +12,18 @@ export type QuotaWindow = {
   reserve_percent?: number;
   /** Auth index of the account whose measured pace sized this reserve, when it was not its own. */
   pace_from?: string;
+  /** Set while part of the limit is kept for conversations on models no other account can serve. */
+  hold?: QuotaHold;
+};
+
+/** The share of a limit an account keeps for work only it can do. */
+export type QuotaHold = {
+  percent: number;
+  /** The exclusive models with a live conversation. */
+  models: string[];
+  conversations: number;
+  /** When the hold lapses if those conversations stay quiet. */
+  until: string;
 };
 
 export type BankedReset = {
@@ -43,6 +55,10 @@ export type QuotaAccount = {
   action?: { kind: "verify_account" | string; message: string; url?: string };
   windows: QuotaWindow[];
   banked_resets: BankedReset[];
+  /** Model IDs the account itself reports, when its provider lets it. */
+  models?: string[];
+  /** Those among them that no other account can serve. */
+  exclusive_models?: string[];
 };
 
 export type RoutingBasis =
@@ -51,6 +67,7 @@ export type RoutingBasis =
   | "no_deadline"
   | "exhausted"
   | "near_limit"
+  | "held"
   | "unknown";
 
 export type RankedAccount = {

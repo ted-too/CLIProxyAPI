@@ -104,3 +104,25 @@ export function shortWhen(ms: number, now: number): string {
   if (new Date(ms).toDateString() === new Date(now).toDateString()) return timeOfDay.format(ms);
   return Math.abs(ms - now) < 6 * DAY ? dayTime.format(ms) : shortDate.format(ms);
 }
+
+/**
+ * "claude-mythos-5-2" as "Mythos 5.2". Only Claude IDs are reworded: they put
+ * the family before the version. Any other ID is shown as it is.
+ */
+export function modelName(id: string): string {
+  if (!id.startsWith("claude-")) return id;
+  const words: string[] = [];
+  const version: string[] = [];
+  for (const part of id.slice("claude-".length).split("-")) {
+    if (/^\d{8}$/.test(part)) continue;
+    if (/^\d+$/.test(part)) version.push(part);
+    else words.push(part.charAt(0).toUpperCase() + part.slice(1));
+  }
+  return [...words, version.join(".")].filter(Boolean).join(" ");
+}
+
+/** "A", "A and B", "A, B and C". */
+export function listOf(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}

@@ -1,9 +1,24 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Ban, Clock3, Pause, PiggyBank, RotateCw, ShieldAlert } from "lucide-react";
+import {
+  ArrowRight,
+  Ban,
+  Clock3,
+  Lock,
+  Pause,
+  PiggyBank,
+  RotateCw,
+  ShieldAlert,
+} from "lucide-react";
 import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
 import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
-import { LimitsTable, familyName, limitName, type LimitsRow } from "@/components/limits";
+import {
+  LimitsTable,
+  familyName,
+  holdSentence,
+  limitName,
+  type LimitsRow,
+} from "@/components/limits";
 import {
   ChartLegend,
   TimeChart,
@@ -40,6 +55,7 @@ import type {
   AccountHistory,
   BankedReset,
   Credential,
+  QuotaHold,
   QuotaReport,
   QuotaWindow,
 } from "@/lib/types";
@@ -233,6 +249,7 @@ export function ProviderSection({
       return reset === null || reset > now;
     });
     const usedUp = live.filter((window) => window.used_percent >= 100);
+    const holding = live.filter((window) => window.hold);
 
     return {
       key: account.authIndex,
@@ -305,6 +322,24 @@ export function ProviderSection({
                 tip="Inside its reserve: only used when no other account has room."
               >
                 Reserve
+              </Pill>
+            )}
+            {holding.length > 0 && (
+              <Pill
+                tone={basis === "held" ? "warning" : "neutral"}
+                icon={<Lock aria-hidden size={11} />}
+                tip={`${holding
+                  .map(
+                    (window) =>
+                      `${limitName(window, provider)}: ${holdSentence(window.hold as QuotaHold)}`,
+                  )
+                  .join(" ")} ${
+                  basis === "held"
+                    ? "It is inside that share now, so other models go to another account."
+                    : "Other models go to another account once less than that is left."
+                }`}
+              >
+                {basis === "held" ? "Held" : "Holding"}
               </Pill>
             )}
             {!readable && account.action?.kind === "verify_account" && (

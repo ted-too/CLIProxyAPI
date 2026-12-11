@@ -4,6 +4,7 @@ import {
   Check,
   CircleAlert,
   ExternalLink,
+  KeyRound,
   LogIn,
   Moon,
   Pause,
@@ -32,7 +33,16 @@ import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
 import { BrandIcon, Empty, Pill, SmallButton, Tip, providerColor } from "@/components/ui";
 import { api } from "@/lib/api";
-import { compact, maskLabel, parseTime, percent, providerName, shortWhen } from "@/lib/format";
+import {
+  compact,
+  listOf,
+  maskLabel,
+  modelName,
+  parseTime,
+  percent,
+  providerName,
+  shortWhen,
+} from "@/lib/format";
 import { tightestWindow } from "@/lib/pool";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
@@ -400,6 +410,7 @@ function ManageAccount({
     ? PLAN_SIZES
     : [...PLAN_SIZES, size].toSorted((a, b) => a - b);
   const measured = reading?.measured;
+  const onlyHere = reading?.exclusive_models ?? [];
   const sizeNote = suggested
     ? `Looks like ${suggested.size}×`
     : reading && !reading.size_set
@@ -441,6 +452,18 @@ function ManageAccount({
             <span className="text-xs text-ink-subtle">Not read yet</span>
           )}
         </ManageRow>
+        {onlyHere.length > 0 && (
+          <ManageRow
+            Icon={KeyRound}
+            title="Only on this account"
+            note={listOf(onlyHere.map(modelName))}
+            tip="No other account has these models, so every request for them comes here. While a conversation on one is live, this account keeps a share of its limits for it and other models go elsewhere first."
+          >
+            <span className="text-xs tabular-nums text-ink-subtle">
+              {onlyHere.length === 1 ? "1 model" : `${onlyHere.length} models`}
+            </span>
+          </ManageRow>
+        )}
         <ManageRow
           Icon={credential.disabled ? Pause : Check}
           title={credential.disabled ? "Paused" : "Active"}

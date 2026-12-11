@@ -1,8 +1,17 @@
 import { RotateCw, ShieldAlert } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 
-import { formatMoment, parseTime, percent, relative, shortWhen, span } from "@/lib/format";
-import type { QuotaWindow } from "@/lib/types";
+import {
+  formatMoment,
+  listOf,
+  modelName,
+  parseTime,
+  percent,
+  relative,
+  shortWhen,
+  span,
+} from "@/lib/format";
+import type { QuotaHold, QuotaWindow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /** What a provider's own models are called when a limit covers "everything but" some others. */
@@ -30,6 +39,13 @@ export function familyName(models: string[], provider: string): string {
     scopeOf({ models, except_models: models.length === 0 ? ["other"] : [] }, provider) ||
     "All models"
   );
+}
+
+/** What a hold keeps and for whom, as one sentence. */
+export function holdSentence(hold: QuotaHold): string {
+  const count = hold.conversations === 1 ? "a live" : `${hold.conversations} live`;
+  const noun = hold.conversations === 1 ? "conversation" : "conversations";
+  return `The last ${percent(hold.percent, 0)} is kept for ${count} ${listOf(hold.models.map(modelName))} ${noun}, which no other account can serve.`;
 }
 
 type Column = { id: string; name: string };
@@ -69,6 +85,7 @@ function LimitCell({
   const used = rolledOver ? 0 : Math.max(0, Math.min(100, window.used_percent));
   const left = 100 - used;
   const reserve = window.reserve_percent ?? 0;
+  const hold = rolledOver ? undefined : window.hold;
   const empty = left <= 0;
   const tight = !empty && left <= reserve;
   const started = reset !== null && !rolledOver && used > 0;
@@ -91,7 +108,7 @@ function LimitCell({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(left)}
-        title={`${window.label}: ${percent(used)} used. The hub keeps the last ${percent(reserve, 0)} in reserve${window.pace_from ? ", sized from another account's pace and the plan sizes" : ""}.`}
+        title={`${window.label}: ${percent(used)} used. The hub keeps the last ${percent(reserve, 0)} in reserve${window.pace_from ? ", sized from another account's pace and the plan sizes" : ""}.${hold ? ` ${holdSentence(hold)}` : ""}`}
         className={cn(
           "relative mt-1.5 h-1.5 rounded-full",
           empty ? "text-critical" : tight ? "text-warning" : "",
@@ -110,6 +127,14 @@ function LimitCell({
             aria-hidden
             className="absolute -inset-y-1 w-0.5 rounded-full bg-ink-muted"
             style={{ left: `${reserve}%` }}
+          />
+        )}
+        {/* Where models other accounts can serve stop coming here. */}
+        {hold && hold.percent > reserve && !empty && (
+          <span
+            aria-hidden
+            className="absolute -inset-y-1 w-0.5 rounded-full bg-ink"
+            style={{ left: `${hold.percent}%` }}
           />
         )}
       </div>

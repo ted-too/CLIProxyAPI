@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { maskLabel } from "./format";
+import { listOf, maskLabel, modelName } from "./format";
 
 describe("maskLabel", () => {
   it("hides the domain as well as the name", () => {
@@ -12,5 +12,24 @@ describe("maskLabel", () => {
   it("leaves other labels and unmasked addresses alone", () => {
     expect(maskLabel("ted@2labs.io", true)).toBe("ted@2labs.io");
     expect(maskLabel("work-account", false)).toBe("work-account");
+  });
+});
+
+describe("modelName", () => {
+  it("names a Claude model by family and version", () => {
+    expect(modelName("claude-mythos-5-2")).toBe("Mythos 5.2");
+    expect(modelName("claude-opus-4-5-20251101")).toBe("Opus 4.5");
+  });
+  it("leaves other IDs as they are", () => {
+    expect(modelName("gemini-3.5-flash-lite")).toBe("gemini-3.5-flash-lite");
+  });
+});
+
+describe("listOf", () => {
+  it("reads as a sentence would", () => {
+    expect(listOf([])).toBe("");
+    expect(listOf(["A"])).toBe("A");
+    expect(listOf(["A", "B"])).toBe("A and B");
+    expect(listOf(["A", "B", "C"])).toBe("A, B and C");
   });
 });
