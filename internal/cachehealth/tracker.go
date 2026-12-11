@@ -163,6 +163,9 @@ type Report struct {
 	Models        []ModelReport        `json:"models"`
 	Conversations []ConversationReport `json:"conversations"`
 	Findings      []Finding            `json:"findings"`
+	// CacheLifetimes is how long each provider keeps a prompt cached, as
+	// learned from its traffic.
+	CacheLifetimes []LifetimeReport `json:"cache_lifetimes"`
 }
 
 type bucket struct {
@@ -237,8 +240,12 @@ type Tracker struct {
 	days          map[string]map[string]*dayAccount
 	dirtyDays     map[string]bool
 	dirtySessions bool
-	now           func() time.Time
-	startOnce     sync.Once
+	// lifetimes is what each provider's traffic has shown about how long it
+	// keeps a prompt cached; see lifetime.go.
+	lifetimes      map[string]*lifetimeEvidence
+	dirtyLifetimes bool
+	now            func() time.Time
+	startOnce      sync.Once
 }
 
 // NewTracker builds an empty tracker.
@@ -248,6 +255,7 @@ func NewTracker() *Tracker {
 		sessions:  make(map[string]*session),
 		days:      make(map[string]map[string]*dayAccount),
 		dirtyDays: make(map[string]bool),
+		lifetimes: make(map[string]*lifetimeEvidence),
 		now:       time.Now,
 	}
 }
@@ -283,6 +291,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.noteWrittenLocked(record.Provider, detail)
 	acct := t.accounts[record.AuthID]
 	if acct == nil {
 		acct = &account{authID: record.AuthID}
@@ -352,6 +361,11 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 			s.Moves++
 			day.Moves++
 		}
+		// A turn on the same account, with a prompt that could have been
+		// cached and was not rewritten, shows how long the cache lasts.
+		if !moved && st.LastInput >= minCacheableTokens && in.TotalTokens >= st.LastInput/2 {
+			t.noteGapLocked(record.Provider, at.Sub(st.LastAt), in.CacheReadTokens >= st.LastInput/2)
+		}
 		switch {
 		case st.LastInput < minCacheableTokens:
 			// The previous prompt was too small to have been cached.
@@ -377,8 +391,9 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	st.Requests++
 }
 
-// warmWindow is how long after its last request a conversation's cache can
-// still be warm on the credential that served it.
+// warmWindow is how long after its last request a conversation's cache is
+// taken to be warm on the credential that served it, until the provider's
+// traffic has shown how long it really lasts (lifetime.go).
 const warmWindow = time.Hour
 
 // LastCredential implements auth.SessionHistorySource: the credential that
@@ -404,7 +419,7 @@ func (t *Tracker) LastCredential(sessionID string, now time.Time) (string, bool)
 			authID, last = st.LastAuth, st.LastAt
 		}
 	}
-	if authID == "" || now.Sub(last) > warmWindow {
+	if authID == "" || now.Sub(last) > t.warmWindowLocked(s.Provider) {
 		return "", false
 	}
 	return authID, true
@@ -696,6 +711,8 @@ func (t *Tracker) Report(ctx context.Context, now time.Time, limit, days int) Re
 		Models:        []ModelReport{},
 		Conversations: []ConversationReport{},
 		Findings:      []Finding{},
+
+		CacheLifetimes: t.Lifetimes(),
 	}
 	accounts := make(map[string]*AccountReport)
 	models := make(map[string]*ModelReport)

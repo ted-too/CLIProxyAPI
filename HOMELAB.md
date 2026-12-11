@@ -259,6 +259,27 @@ Tallies live in the KV store: one value per UTC day (90-day TTL) and the 200
 most recent conversations (7-day TTL), written every 15 minutes when changed
 and on shutdown.
 
+The tracker also learns how long each provider keeps a prompt cached. A
+conversation is worth sending back to its account only while its prompt is
+still cached there; after that it can go wherever a new one would. Every turn
+that comes back on the same account, with a prompt that could have been
+cached, is counted under how long the conversation had been quiet and whether
+it read its prompt from cache. The lifetime is the longest pause that still
+comes back warm, known once a longer pause has been seen to come back cold
+(at least 5 turns each, 70% warm and 30% warm as the lines). It replaces the
+fixed hour in "a session seen recently goes back to the credential that
+served it". Cache writes are also counted by the lifetime the provider named,
+where it names one. The cache report serves both as `cache_lifetimes[]`:
+`provider`, `seconds`, `known`, `gaps[]` (`up_to_seconds`, `warm`, `cold`)
+and `written_seconds`.
+
+Session affinity itself still holds a conversation for
+`routing.session-affinity-ttl` (one hour on edge-1) whatever the cache does.
+Lowering that to the learned lifetime is what lets a conversation whose cache
+has lapsed be routed afresh; it is a setting, and has not been changed.
+
+Code: `internal/cachehealth/lifetime.go`.
+
 ### Recent problems
 
 `internal/problems` is a usage plugin that keeps a short list of what went

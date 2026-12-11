@@ -36,6 +36,7 @@ const (
 func (t *Tracker) Start(ctx context.Context) {
 	t.startOnce.Do(func() {
 		t.restore(ctx)
+		t.restoreLifetimes(ctx)
 		go func() {
 			ticker := time.NewTicker(flushInterval)
 			defer ticker.Stop()
@@ -98,6 +99,7 @@ func (t *Tracker) Flush(ctx context.Context) bool {
 	if t == nil {
 		return false
 	}
+	t.flushLifetimes(ctx)
 	t.mu.Lock()
 	days := make(map[string]map[string]dayAccount, len(t.dirtyDays))
 	for date := range t.dirtyDays {
