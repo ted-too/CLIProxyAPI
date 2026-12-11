@@ -131,6 +131,8 @@ export type WindowHistory = {
   models?: string[];
   except_models?: string[];
   points: HistoryPoint[];
+  /** The weeks that finished inside the report: when each reset (`t`, Unix seconds) and the percent used when last read before it (`u`). */
+  ended?: { t: number; u: number }[];
 };
 
 export type AccountHistory = {

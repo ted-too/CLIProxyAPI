@@ -1,4 +1,4 @@
-import { RotateCw, ShieldAlert } from "lucide-react";
+import { Hourglass, RotateCw, ShieldAlert } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 
 import {
@@ -75,15 +75,37 @@ function Mark({
   );
 }
 
-/** What a limit's bar shows: how much is left, and what each tick on it marks. */
+const HOUR = 3_600_000;
+
+/** Where a weekly limit is heading at the pace of the last day: empty before it refills, or with some of it unused. */
+type Forecast = { pace: number } & ({ emptyAt: number } | { unused: number });
+
+function forecastOf(window: QuotaWindow, used: number, now: number): Forecast | null {
+  const pace = window.pace_percent_per_hour;
+  const heading = window.heading_percent;
+  if (window.kind !== "weekly" || pace === undefined || heading === undefined) return null;
+  if (heading >= 100 && pace > 0) return { pace, emptyAt: now + ((100 - used) / pace) * HOUR };
+  return { pace, unused: Math.max(0, 100 - heading) };
+}
+
+/** What a limit's bar shows: how much is left, where it is heading, and what each tick on it marks. */
 function LimitTip({
   window,
   left,
   hold,
+  forecast,
+  reset,
+  lastUsed,
+  now,
 }: {
   window: QuotaWindow;
   left: number;
   hold: QuotaHold | undefined;
+  forecast: Forecast | null;
+  reset: number | null;
+  /** The percent used when its last week ended, when one has. */
+  lastUsed: number | undefined;
+  now: number;
 }) {
   const reserve = window.reserve_percent ?? 0;
   return (
@@ -91,6 +113,21 @@ function LimitTip({
       <span>
         {window.label}: {percent(left, 0)} left
       </span>
+      {forecast && (
+        <span>
+          Filling at {percent(forecast.pace, 1)} an hour over the last day.{" "}
+          {"emptyAt" in forecast
+            ? `At that pace it runs out ${shortWhen(forecast.emptyAt, now)}${
+                reset !== null && reset > forecast.emptyAt
+                  ? `, ${span(reset - forecast.emptyAt)} before it refills`
+                  : ""
+              }. New conversations go to accounts that would be left with quota.`
+            : `At that pace ${percent(forecast.unused, 0)} is unused when it refills, and lost.`}
+        </span>
+      )}
+      {lastUsed !== undefined && (
+        <span>Its last week ended with {percent(Math.max(0, 100 - lastUsed), 0)} unused.</span>
+      )}
       {reserve > 0 && (
         <Mark tone="bg-white/50">
           Reserve {percent(reserve, 0)}. Below it, new conversations go to other accounts
@@ -127,11 +164,13 @@ function LimitCell({
   name,
   now,
   color,
+  lastUsed,
 }: {
   window: QuotaWindow | undefined;
   name: string;
   now: number;
   color: string;
+  lastUsed: number | undefined;
 }) {
   if (!window)
     return (
@@ -148,6 +187,7 @@ function LimitCell({
   const empty = left <= 0;
   const tight = !empty && left <= reserve;
   const started = reset !== null && !rolledOver && used > 0;
+  const forecast = rolledOver || empty ? null : forecastOf(window, used, now);
   return (
     <div className="min-w-0">
       <div className="flex items-center gap-1.5">
@@ -160,10 +200,33 @@ function LimitCell({
           {empty ? "Used up" : percent(left, 0)}
         </span>
         {tight && <ShieldAlert aria-label="In reserve" size={12} className="text-warning" />}
+        {forecast &&
+          ("emptyAt" in forecast ? (
+            <span className="ml-auto inline-flex items-center gap-1 truncate text-[11px] tabular-nums text-warning">
+              <Hourglass aria-hidden size={11} strokeWidth={2} />
+              out in {span(forecast.emptyAt - now)}
+            </span>
+          ) : (
+            forecast.unused >= 1 && (
+              <span className="ml-auto truncate text-[11px] tabular-nums text-ink-subtle">
+                {percent(forecast.unused, 0)} unused at reset
+              </span>
+            )
+          ))}
       </div>
       {/* The padding gives the thin bar a taller place to point at. */}
       <Tip
-        text={<LimitTip window={window} left={left} hold={hold} />}
+        text={
+          <LimitTip
+            window={window}
+            left={left}
+            hold={hold}
+            forecast={forecast}
+            reset={reset}
+            lastUsed={lastUsed}
+            now={now}
+          />
+        }
         className="mt-0.5 flex w-full rounded-full py-1"
       >
         <span
@@ -231,6 +294,8 @@ export type LimitsRow = {
   /** Who this row is: name, state, links. */
   lead: ReactNode;
   windows: QuotaWindow[];
+  /** By limit, the percent used when its last finished week ended. */
+  lastUsed?: Record<string, number>;
   /** Shown across the limit columns when there are no limits to show. */
   note?: ReactNode;
   /** Actions at the end of the row. */
@@ -313,6 +378,7 @@ export function LimitsTable({
                     name={column.name}
                     now={now}
                     color={color}
+                    lastUsed={row.lastUsed?.[column.id]}
                   />
                 </div>
               ))

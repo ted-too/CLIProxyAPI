@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import {
   ArrowRight,
   Ban,
+  Gauge,
   Clock3,
   Lock,
   Pause,
@@ -251,9 +252,16 @@ export function ProviderSection({
     const usedUp = live.filter((window) => window.used_percent >= 100);
     const holding = live.filter((window) => window.hold);
 
+    const lastUsed: Record<string, number> = {};
+    for (const window of history.get(account.authIndex)?.windows ?? []) {
+      const last = window.ended?.at(-1);
+      if (last) lastUsed[window.id] = last.u;
+    }
+
     return {
       key: account.authIndex,
       windows: account.windows,
+      lastUsed,
       note: account.action?.message ?? account.error ?? "The hub has not read this account yet.",
       lead: (
         <div className="flex min-w-0 items-center gap-3">
@@ -317,6 +325,15 @@ export function ProviderSection({
                 {usedUp.length === 1
                   ? limitName(usedUp[0] as QuotaWindow, provider)
                   : `${usedUp.length} limits`}
+              </Pill>
+            )}
+            {basis === "on_pace" && (
+              <Pill
+                tone="neutral"
+                icon={<Gauge aria-hidden size={12} />}
+                tip="The work already on it uses its quota up before it refills, so new conversations go first to accounts that would be left with quota."
+              >
+                On pace
               </Pill>
             )}
             {basis === "near_limit" && (
