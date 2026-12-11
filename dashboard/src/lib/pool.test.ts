@@ -141,6 +141,9 @@ describe("model families", () => {
     expect(appliesTo({ models: ["claude", "gpt"] }, "")).toBe(false);
     expect(appliesTo({ models: ["claude", "gpt"] }, "GPT-oss")).toBe(true);
     expect(appliesTo({}, "anything")).toBe(true);
+    const fable = { models: ["fable"], also_models: ["claude-mythos-5-2"] };
+    expect(appliesTo(fable, "claude-mythos-5-2")).toBe(true);
+    expect(appliesTo(fable, "claude-opus-5-5")).toBe(false);
   });
 
   it("lists one family per routing order", () => {

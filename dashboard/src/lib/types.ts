@@ -6,6 +6,8 @@ export type QuotaWindow = {
   label: string;
   models?: string[];
   except_models?: string[];
+  /** Models the limit covers beyond those it names, read from the provider's responses. */
+  also_models?: string[];
   used_percent: number;
   resets_at?: string;
   burn_percent_per_minute?: number;

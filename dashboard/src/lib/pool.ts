@@ -34,7 +34,11 @@ export type Vertex = { t: number; v: number };
 
 export type PoolEvent = { t: number; gain: number };
 
-type Scoped = { models?: string[] | null; except_models?: string[] | null };
+type Scoped = {
+  models?: string[] | null;
+  except_models?: string[] | null;
+  also_models?: string[] | null;
+};
 
 /** Mirrors the hub's rule for which models a limit window covers. */
 export function appliesTo(window: Scoped, model: string): boolean {
@@ -44,7 +48,9 @@ export function appliesTo(window: Scoped, model: string): boolean {
   }
   const models = window.models ?? [];
   if (models.length === 0) return true;
-  return models.some((fragment) => fragment !== "" && name.includes(fragment));
+  return [...models, ...(window.also_models ?? [])].some(
+    (fragment) => fragment !== "" && name.includes(fragment),
+  );
 }
 
 /** Any fragment of a family selects its windows; the default family is the empty model. */
