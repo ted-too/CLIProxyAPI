@@ -122,7 +122,9 @@ analytics-dashboard block, with brand icons from theSVG. It builds to one
 file. The block is installed with the shadcn CLI
 (`bunx shadcn@latest add https://www.obsidianui.dev/r/analytics-dashboard.json`)
 and kept as upstream wrote it; this app uses its stylesheet and a few of its
-parts and draws its own pages. The proxy serves it as `static/management.html` at `/management.html`;
+parts and draws its own pages. The proxy serves that file (`static/management.html`) at `/dashboard` and at
+every path under it, so the page has real addresses such as
+`/dashboard/cache` and routes itself; `/management.html` still serves it too.
 set `management.disable-auto-update-panel: true` so upstream's panel does not
 replace it.
 
