@@ -158,12 +158,18 @@ replace it.
 - **Quota**: each provider's pool of weekly allowance, recorded and projected,
   with burn rate, time to empty, the routing order, per-account limits and
   banked-reset advice.
-- **Activity**: the conversations of the last hour with the account each is
-  on, a Move action that routes a conversation's next request afresh, and the
-  problems of the last day.
-- **Cache**: share of input read from cache by day, account and conversation.
-- **Accounts**: state of each credential, pause and resume, and signing a new
-  one in.
+- **Activity**: the one list of conversations (last hour or last day) with
+  the account each is on, how its cache is doing, and a Move action that
+  routes its next request afresh; and the problems of the last day.
+- **Cache**: share of input read from cache by day, account and model, and the
+  conversations whose cache is not holding, each linking to its row on
+  Activity.
+- **Accounts**: state of each credential with its tightest limit, plan size,
+  pause and resume, sign-in and removal. Every limit is on Quota.
+
+Each kind of data has one home: limits on Quota, conversations on Activity,
+cache totals on Cache, account state on Accounts. Other pages show a summary
+that links there, not the same table again.
 
 It asks providers nothing by itself: it polls the quota report with
 `refresh=none`, and asks for `refresh=due` only when the page is opened or
@@ -282,7 +288,9 @@ Asks no provider.
   the dashboard folds those under their parent),
   `bound` and `bound_auth_index` (where session affinity sends its next
   request, when the lookup can see it: bindings made under a client scope
-  are not visible to it, so `bound: false` does not mean free), `started_at`, `last_at`, `moves`, `total`. Only finished requests
+  are not visible to it, so `bound: false` does not mean free), `started_at`, `last_at`, `moves`,
+  `resent_tokens`, `verdict` and `cold_requests` (as in the cache report),
+  `total`. Only finished requests
   are seen, so a conversation in the middle of a long answer shows the time
   of the request before it.
 - `problems`: the lines described under Recent problems, newest first:
