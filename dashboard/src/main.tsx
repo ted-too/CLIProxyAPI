@@ -20,7 +20,7 @@ const queryClient = new QueryClient({
 
 // The hub also serves this page at its old address; move on to the real one.
 if (!window.location.pathname.startsWith(BASE_PATH))
-  window.history.replaceState(null, "", `${BASE_PATH}/`);
+  window.history.replaceState(null, "", BASE_PATH);
 
 const router = createAppRouter(queryClient);
 

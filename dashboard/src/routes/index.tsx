@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, stripSearchParams, useNavigate } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Info, RefreshCw } from "lucide-react";
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 
@@ -26,41 +26,45 @@ const VIEWS: { id: QuotaView; label: string }[] = [
   { id: "accounts", label: "Accounts" },
   { id: "drain", label: "Drain" },
 ];
-const BURN_HOURS = ["1", "3", "6"] as const;
+const BURN_HOURS = [1, 3, 6] as const;
 const FUTURES = [
-  { id: "0", label: "0×" },
-  { id: "0.5", label: "½×" },
-  { id: "1", label: "1×" },
-  { id: "2", label: "2×" },
+  { value: 0, label: "0×" },
+  { value: 0.5, label: "½×" },
+  { value: 1, label: "1×" },
+  { value: 2, label: "2×" },
 ];
+/** What the page shows with nothing in the address. */
+const DEFAULTS = { view: "pool", burn: 3, future: 1, week: 0 } as const;
 
 type Search = {
   provider?: string;
   view?: QuotaView;
+  /** Hours the burn rate is measured over. */
   burn?: (typeof BURN_HOURS)[number];
-  future?: string;
+  /** Future use as a multiple of the measured burn rate. */
+  future?: number;
   /** Weeks the range is moved from today; negative looks back. */
   week?: number;
 };
 
 export const Route = createFileRoute("/")({
-  validateSearch: (search: Record<string, unknown>): Search => ({
-    ...(typeof search["provider"] === "string" ? { provider: search["provider"] } : {}),
-    ...(search["view"] === "accounts" || search["view"] === "drain"
-      ? { view: search["view"] }
-      : {}),
-    ...(BURN_HOURS.includes(search["burn"] as (typeof BURN_HOURS)[number]) && search["burn"] !== "3"
-      ? { burn: search["burn"] as (typeof BURN_HOURS)[number] }
-      : {}),
-    ...(FUTURES.some((option) => option.id === search["future"]) && search["future"] !== "1"
-      ? { future: search["future"] as string }
-      : {}),
-    ...(typeof search["week"] === "number" &&
-    Number.isInteger(search["week"]) &&
-    search["week"] !== 0
-      ? { week: search["week"] }
-      : {}),
-  }),
+  // Numbers stay numbers so the address reads ?burn=6, not a quoted string.
+  validateSearch: (search: Record<string, unknown>): Search => {
+    const burn = BURN_HOURS.find((hours) => hours === Number(search["burn"]));
+    const future = FUTURES.find((option) => option.value === Number(search["future"]))?.value;
+    const week = Number(search["week"]);
+    return {
+      ...(typeof search["provider"] === "string" ? { provider: search["provider"] } : {}),
+      ...(search["view"] === "accounts" || search["view"] === "drain"
+        ? { view: search["view"] }
+        : {}),
+      ...(burn !== undefined && search["burn"] !== undefined ? { burn } : {}),
+      ...(future !== undefined && search["future"] !== undefined ? { future } : {}),
+      ...(Number.isInteger(week) && search["week"] !== undefined ? { week } : {}),
+    };
+  },
+  // A choice that equals its default is left out of the address.
+  search: { middlewares: [stripSearchParams(DEFAULTS)] },
   component: QuotaPage,
 });
 
@@ -74,7 +78,7 @@ function startOfDay(ms: number): number {
 function Control({ label, tip, children }: { label: string; tip: string; children: ReactNode }) {
   return (
     <span className="inline-flex items-center gap-2 whitespace-nowrap">
-      <Tip text={tip} side="below" className="text-[13px] text-ink-subtle">
+      <Tip text={tip} className="text-[13px] text-ink-subtle">
         {label}
       </Tip>
       {children}
@@ -91,8 +95,8 @@ function QuotaPage() {
   const now = useNow();
 
   const view = search.view ?? "pool";
-  const burn = search.burn ?? "3";
-  const future = search.future ?? "1";
+  const burn = search.burn ?? DEFAULTS.burn;
+  const future = search.future ?? DEFAULTS.future;
   const week = Math.max(-4, Math.min(4, search.week ?? 0));
   const from = startOfDay(now) - DAYS_BACK * DAY + week * 7 * DAY;
   const to = from + DAYS_SHOWN * DAY;
@@ -182,9 +186,9 @@ function QuotaPage() {
           <Control label="Burn" tip="Hours the burn rate is measured over.">
             <Segmented
               label="Hours the burn rate is measured over"
-              value={burn}
-              onChange={(value) => set({ burn: value })}
-              options={BURN_HOURS.map((hours) => ({ id: hours, label: `${hours}h` }))}
+              value={String(burn)}
+              onChange={(value) => set({ burn: Number(value) as (typeof BURN_HOURS)[number] })}
+              options={BURN_HOURS.map((hours) => ({ id: String(hours), label: `${hours}h` }))}
             />
           </Control>
           <Control
@@ -193,9 +197,9 @@ function QuotaPage() {
           >
             <Segmented
               label="Future use, compared with now"
-              value={future}
-              onChange={(value) => set({ future: value })}
-              options={FUTURES}
+              value={String(future)}
+              onChange={(value) => set({ future: Number(value) })}
+              options={FUTURES.map((option) => ({ id: String(option.value), label: option.label }))}
             />
           </Control>
           <span className="ml-auto inline-flex items-center gap-1 whitespace-nowrap">
@@ -263,8 +267,8 @@ function QuotaPage() {
                 now={now}
                 showEmails={showEmails}
                 view={view}
-                burnHours={Number(burn)}
-                future={Number(future)}
+                burnHours={burn}
+                future={future}
                 from={from}
                 to={to}
               />

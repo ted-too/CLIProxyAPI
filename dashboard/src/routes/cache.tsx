@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
+import { Link, createFileRoute, stripSearchParams, useNavigate } from "@tanstack/react-router";
 import { useId, useMemo, type CSSProperties, type ReactNode } from "react";
 
 import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
@@ -19,13 +19,14 @@ const RANGES = [
   { id: "90", label: "90 days" },
 ];
 
-type Search = { days?: string };
+const DAY_CHOICES = new Set([7, 14, 30, 90]);
+
+type Search = { days?: number };
 
 export const Route = createFileRoute("/cache")({
   validateSearch: (search: Record<string, unknown>): Search =>
-    RANGES.some((range) => range.id === search["days"]) && search["days"] !== "7"
-      ? { days: search["days"] as string }
-      : {},
+    DAY_CHOICES.has(Number(search["days"])) ? { days: Number(search["days"]) } : {},
+  search: { middlewares: [stripSearchParams({ days: 7 })] },
   component: CachePage,
 });
 
@@ -84,10 +85,10 @@ function CachePage() {
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const id = useId();
-  const days = search.days ?? "7";
+  const days = search.days ?? 7;
   const { showEmails } = useSession();
   const now = useNow();
-  const cache = useQuery(cacheQuery(Number(days)));
+  const cache = useQuery(cacheQuery(days));
   const report = cache.data;
   const daily = useMemo(() => (report ? dailyTotals(report) : []), [report]);
   const labels = useMemo(
@@ -107,9 +108,9 @@ function CachePage() {
           actions={
             <Segmented
               label="Period"
-              value={days}
+              value={String(days)}
               onChange={(value) =>
-                void navigate({ search: value === "7" ? {} : { days: value }, replace: true })
+                void navigate({ search: { days: Number(value) }, replace: true })
               }
               options={RANGES}
             />

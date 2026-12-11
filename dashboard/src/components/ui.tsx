@@ -2,11 +2,25 @@ import Claude from "@thesvg/react/claude";
 import Codex from "@thesvg/react/codex";
 import Gemini from "@thesvg/react/gemini";
 import Antigravity from "@thesvg/react/google-antigravity";
-import type { ComponentProps, CSSProperties, ReactNode } from "react";
+import {
+  useId,
+  useRef,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+  type ReactNode,
+  type ComponentType,
+  type SVGProps,
+} from "react";
+import { createPortal } from "react-dom";
 
+import { useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 const BRANDS = { claude: Claude, antigravity: Antigravity, codex: Codex, gemini: Gemini } as const;
+
+/** Logos drawn in one ink have a light and a dark version; the rest are in their own colors. */
+const INK_LOGOS = new Set(["codex"]);
 
 /** A provider's own logo, from theSVG. Unknown providers get a neutral dot. */
 export function BrandIcon({
@@ -18,7 +32,10 @@ export function BrandIcon({
   size?: number;
   className?: string;
 }) {
-  const Icon = BRANDS[provider as keyof typeof BRANDS];
+  const { theme } = useSession();
+  const Icon = BRANDS[provider as keyof typeof BRANDS] as
+    | ComponentType<SVGProps<SVGSVGElement> & { variant?: string }>
+    | undefined;
   if (!Icon) {
     return (
       <span
@@ -28,7 +45,15 @@ export function BrandIcon({
       />
     );
   }
-  return <Icon aria-hidden width={size} height={size} className={cn("shrink-0", className)} />;
+  return (
+    <Icon
+      aria-hidden
+      width={size}
+      height={size}
+      className={cn("shrink-0", className)}
+      {...(INK_LOGOS.has(provider) ? { variant: theme === "dark" ? "dark" : "light" } : {})}
+    />
+  );
 }
 
 /** A provider's logo on a round tile, where the block puts a person's avatar. */
@@ -58,31 +83,78 @@ export function providerColor(provider: string): string {
 
 type PillTone = "good" | "warning" | "info" | "bad" | "neutral" | "banked";
 
-/** Extra words for something terse, shown on hover and on keyboard focus. */
+const TIP_STYLE: CSSProperties = {
+  position: "fixed",
+  zIndex: 1000,
+  maxWidth: 280,
+  padding: "6px 9px",
+  borderRadius: 8,
+  font: '500 12.5px/1.4 "Geist Variable", ui-sans-serif, system-ui, sans-serif',
+  color: "rgba(255, 255, 255, 0.92)",
+  background: "rgba(30, 32, 38, 0.98)",
+  boxShadow: "0 0 0 1px rgba(255, 255, 255, 0.08), 0 4px 14px rgba(0, 0, 0, 0.35)",
+  pointerEvents: "none",
+  textAlign: "left",
+  whiteSpace: "normal",
+};
+
+/**
+ * Extra words for something terse, shown on hover and on keyboard focus. The
+ * bubble is drawn at the top of the page, not inside its trigger, so a
+ * scrolling table or a card's edge cannot cut it off; it sits above the
+ * trigger, or below when there is no room above.
+ */
 export function Tip({
   text,
   children,
-  side = "top",
   className,
 }: {
   text: string;
   children: ReactNode;
-  side?: "top" | "below";
   className?: string;
 }) {
+  const trigger = useRef<HTMLSpanElement>(null);
+  const [box, setBox] = useState<DOMRect | null>(null);
+  const id = useId();
+  const show = () => setBox(trigger.current?.getBoundingClientRect() ?? null);
+  const hide = () => setBox(null);
+  const below = box !== null && box.top < 90;
   return (
-    <span
-      className={cn(
-        "has-tip outline-none",
-        side === "top" ? "tip-top" : "tip-below",
-        text.length > 36 && "tip-wrap",
-        className,
-      )}
-      data-tip={text}
-      tabIndex={0}
-    >
-      {children}
-    </span>
+    <>
+      <span
+        ref={trigger}
+        tabIndex={0}
+        aria-describedby={box ? id : undefined}
+        className={cn(
+          "inline-flex outline-none focus-visible:ring-2 focus-visible:ring-line-strong",
+          className,
+        )}
+        onPointerEnter={show}
+        onPointerLeave={hide}
+        onFocus={show}
+        onBlur={hide}
+        onKeyDown={(event) => event.key === "Escape" && hide()}
+      >
+        {children}
+      </span>
+      {box &&
+        createPortal(
+          <span
+            id={id}
+            role="tooltip"
+            style={{
+              ...TIP_STYLE,
+              // Kept on screen: the bubble's centre never comes within half its widest width of an edge.
+              left: `clamp(152px, ${box.left + box.width / 2}px, calc(100vw - 152px))`,
+              top: below ? box.bottom + 8 : box.top - 8,
+              transform: below ? "translateX(-50%)" : "translate(-50%, -100%)",
+            }}
+          >
+            {text}
+          </span>,
+          document.body,
+        )}
+    </>
   );
 }
 
@@ -112,22 +184,16 @@ export function Pill({
   children?: ReactNode;
   tip?: string;
 }) {
-  return (
+  const pill = (
     <span
-      className={cn(
-        PILL_CLASS[tone],
-        "inline-flex items-center gap-1 whitespace-nowrap",
-        tip && "has-tip tip-top outline-none",
-        tip && tip.length > 36 && "tip-wrap",
-      )}
+      className={cn(PILL_CLASS[tone], "inline-flex items-center gap-1 whitespace-nowrap")}
       data-kind={PILL_KIND[tone]}
-      data-tip={tip}
-      tabIndex={tip ? 0 : undefined}
     >
       {icon}
       {children}
     </span>
   );
+  return tip ? <Tip text={tip}>{pill}</Tip> : pill;
 }
 
 /** Shown in place of content that has nothing to show yet, in the block's empty style. */

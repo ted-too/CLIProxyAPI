@@ -311,7 +311,12 @@ export function ProviderSection({
               <SmallButton href={account.action.url}>Open Google</SmallButton>
             )}
             {account.allBanked.map((reset) => (
-              <BankedBadge key={reset.id} reset={reset} />
+              <BankedBadge
+                key={reset.id}
+                reset={reset}
+                windows={account.windows}
+                provider={provider}
+              />
             ))}
             {readable && account.usageAt !== null && (
               <Tip
@@ -562,14 +567,25 @@ export function ProviderSection({
   );
 }
 
-function BankedBadge({ reset }: { reset: BankedReset }) {
+function BankedBadge({
+  reset,
+  windows,
+  provider,
+}: {
+  reset: BankedReset;
+  windows: QuotaWindow[];
+  provider: string;
+}) {
   const expires = parseTime(reset.expires_at);
-  const refills = (reset.clears ?? []).join(", ");
+  const refills = (reset.clears ?? [])
+    .map((id) => windows.find((window) => window.id === id))
+    .filter((window) => window !== undefined)
+    .map((window) => limitName(window, provider).toLowerCase());
   return (
     <Pill
       tone="banked"
       icon={<PiggyBank aria-hidden size={12} />}
-      tip={`${reset.count} banked reset${reset.count === 1 ? "" : "s"}: ${reset.label}.${expires === null ? "" : ` Expires ${formatDate(expires)}.`}${refills ? ` Refills ${refills}.` : ""}${reset.usable ? "" : " The provider is not accepting it right now."}`}
+      tip={`${reset.count} banked reset${reset.count === 1 ? "" : "s"}${refills.length > 0 ? ` for the ${refills.join(" and ")} limit${refills.length === 1 ? "" : "s"}` : ""}${expires === null ? "" : `, until ${formatDate(expires)}`}.${reset.usable ? "" : " Not redeemable right now."}`}
     >
       {reset.count}
       {expires !== null && <span className="opacity-75">· {formatDate(expires)}</span>}

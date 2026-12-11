@@ -1,9 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { Check, CircleAlert, LogIn, Moon, Pause, ShieldAlert } from "lucide-react";
+import {
+  Check,
+  CircleAlert,
+  ExternalLink,
+  LogIn,
+  Moon,
+  Pause,
+  Plus,
+  ShieldAlert,
+} from "lucide-react";
 import { useCallback, useEffect, useId, useState, type CSSProperties, type FormEvent } from "react";
 
 import { LimitsTable, type LimitsRow } from "@/components/limits";
+import { Modal } from "@/components/modal";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { BrandIcon, Empty, Pill, SmallButton } from "@/components/ui";
@@ -37,6 +47,7 @@ function AccountsPage() {
   const credentials = useQuery(credentialsQuery);
   const quota = useQuery(quotaQuery);
   const [pausing, setPausing] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const { focus } = Route.useSearch();
   const reload = useCallback(
     () => client.invalidateQueries({ queryKey: credentialsQuery.queryKey }),
@@ -139,6 +150,14 @@ function AccountsPage() {
               ? `${files.length} accounts · request counts since the hub last started`
               : "Accounts signed in to the hub"
           }
+          actions={
+            <button type="button" className="btn btn-primary press" onClick={() => setAdding(true)}>
+              <span className="inline-flex items-center gap-1.5">
+                <Plus aria-hidden size={14} />
+                Add account
+              </span>
+            </button>
+          }
         />
 
         {credentials.isError && !credentials.data && (
@@ -196,8 +215,7 @@ function AccountsPage() {
             move to another account.
           </p>
         )}
-
-        <AddAccount headingId={`${id}-add`} onAdded={reload} />
+        <AddAccount open={adding} onClose={() => setAdding(false)} onAdded={reload} />
       </div>
     </Shell>
   );
@@ -274,8 +292,16 @@ function State({
   );
 }
 
-/** Signs a new account in: open the provider's page, then paste back the address it lands on. */
-function AddAccount({ headingId, onAdded }: { headingId: string; onAdded: () => void }) {
+/** Signs a new account in: pick the provider, approve access on its page, paste back the address it lands on. */
+function AddAccount({
+  open,
+  onClose,
+  onAdded,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onAdded: () => void;
+}) {
   const [provider, setProvider] = useState<string | null>(null);
   const [redirect, setRedirect] = useState("");
   const start = useMutation({ mutationFn: api.startSignIn });
@@ -287,7 +313,7 @@ function AddAccount({ headingId, onAdded }: { headingId: string; onAdded: () => 
   const status = useQuery({
     queryKey: ["sign-in-status", state],
     queryFn: () => api.signInStatus(state ?? ""),
-    enabled: Boolean(state),
+    enabled: open && Boolean(state),
     refetchInterval: (query) => (query.state.data?.status === "wait" ? 2000 : false),
   });
   const signedIn =
@@ -305,12 +331,14 @@ function AddAccount({ headingId, onAdded }: { headingId: string; onAdded: () => 
     start.reset();
     finish.reset();
   };
-
+  const close = () => {
+    reset();
+    onClose();
+  };
   const choose = (name: string) => {
     setProvider(name);
     start.mutate(name);
   };
-
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (provider && redirect.trim()) finish.mutate({ provider, url: redirect.trim() });
@@ -321,88 +349,125 @@ function AddAccount({ headingId, onAdded }: { headingId: string; onAdded: () => 
     finish.error?.message ??
     (status.data?.status === "error" ? status.data.error : undefined);
 
-  return (
-    <section
-      className="card settings-card enter"
-      style={{ "--i": 3 } as CSSProperties}
-      aria-labelledby={headingId}
-    >
-      <header className="card-head">
-        <h2 id={headingId} className="card-title">
-          Add an account
-        </h2>
-        {provider && (
+  if (signedIn) {
+    return (
+      <Modal
+        open={open}
+        onClose={close}
+        title="Account added"
+        description="It joins the rotation on the next request."
+      >
+        <div className="flex justify-end gap-2">
           <button type="button" className="btn press" onClick={reset}>
-            {signedIn ? "Add another" : "Start over"}
+            Add another
           </button>
-        )}
-      </header>
-      {signedIn ? (
-        <p className="text-[13px] leading-5 text-ink-muted">
-          Account added. It joins the rotation on the next request.
-        </p>
-      ) : !provider ? (
-        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn btn-primary press" onClick={close}>
+            Done
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+
+  if (!provider) {
+    return (
+      <Modal
+        open={open}
+        onClose={close}
+        title="Add an account"
+        description="Choose the provider to sign in to."
+      >
+        <div className="grid grid-cols-3 gap-2.5">
           {SIGN_IN_PROVIDERS.map((name) => (
-            <button key={name} type="button" className="btn press" onClick={() => choose(name)}>
-              <span className="inline-flex items-center gap-2">
-                <BrandIcon provider={name} size={15} />
-                {providerName(name)}
-              </span>
+            <button
+              key={name}
+              type="button"
+              onClick={() => choose(name)}
+              className="press flex flex-col items-center gap-2.5 rounded-xl border border-line bg-fill px-3 py-5 text-[13px] font-medium text-ink outline-none transition-colors hover:border-line-strong hover:bg-fill-strong focus-visible:ring-2 focus-visible:ring-line-strong"
+            >
+              <BrandIcon provider={name} size={26} />
+              {providerName(name)}
             </button>
           ))}
         </div>
-      ) : (
-        <form onSubmit={submit} className="settings-form">
-          <ol className="list-decimal space-y-1.5 pl-5 text-[13px] leading-5 text-ink-muted">
-            <li>
-              {start.data?.url ? (
-                <a
-                  href={start.data.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-medium text-ink underline underline-offset-2"
-                >
-                  Open the {providerName(provider)} sign-in page
-                </a>
-              ) : (
-                "Preparing the sign-in page…"
-              )}{" "}
-              and approve access.
-            </li>
-            <li>
-              The browser then lands on a page that may not load. Copy its full address and paste it
-              below.
-            </li>
-          </ol>
-          <div className="fields mt-4">
-            <label className="field">
-              <span className="field-label">Address the browser landed on</span>
-              <input
-                value={redirect}
-                onChange={(event) => setRedirect(event.target.value)}
-                placeholder="http://localhost:…/callback?code=…"
-                autoComplete="off"
-                spellCheck={false}
-              />
-              {failure && (
-                <span className="field-hint" data-error role="alert">
-                  {failure}
-                </span>
-              )}
-            </label>
-          </div>
-          <div className="mt-4">
-            <button
-              type="submit"
-              className="btn btn-primary press"
-              disabled={!redirect.trim() || finish.isPending || !start.data?.url}
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={close}
+      title={`Sign in to ${providerName(provider)}`}
+      description="Two steps. The hub never sees your password."
+    >
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <div className="flex items-center gap-3 rounded-xl bg-fill p-3">
+          <span
+            aria-hidden
+            className="flex size-6 shrink-0 items-center justify-center rounded-full bg-fill-strong text-xs font-medium tabular-nums text-ink-muted"
+          >
+            1
+          </span>
+          <span className="min-w-0 flex-1 text-[13px] text-ink-muted">
+            Approve access on {providerName(provider)}'s page.
+          </span>
+          {start.data?.url ? (
+            <a
+              href={start.data.url}
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-primary press inline-flex items-center gap-1.5 no-underline"
             >
-              {finish.isPending ? "Finishing…" : "Finish sign-in"}
-            </button>
-          </div>
-        </form>
-      )}
-    </section>
+              Open
+              <ExternalLink aria-hidden size={13} />
+            </a>
+          ) : (
+            <span className="text-[13px] text-ink-subtle">
+              {start.isError ? "Failed" : "Preparing…"}
+            </span>
+          )}
+        </div>
+        <div className="rounded-xl bg-fill p-3">
+          <label htmlFor="sign-in-redirect" className="flex items-center gap-3">
+            <span
+              aria-hidden
+              className="flex size-6 shrink-0 items-center justify-center rounded-full bg-fill-strong text-xs font-medium tabular-nums text-ink-muted"
+            >
+              2
+            </span>
+            <span className="text-[13px] text-ink-muted">
+              Paste the address the browser lands on, even if the page fails to load.
+            </span>
+          </label>
+          <input
+            id="sign-in-redirect"
+            value={redirect}
+            onChange={(event) => setRedirect(event.target.value)}
+            placeholder="http://localhost:…/callback?code=…"
+            autoComplete="off"
+            spellCheck={false}
+            className="mt-3 h-9 w-full rounded-lg border border-line bg-panel px-3 font-mono text-xs text-ink outline-none placeholder:text-ink-subtle focus-visible:border-line-strong focus-visible:ring-2 focus-visible:ring-line-strong"
+          />
+        </div>
+        {failure && (
+          <p role="alert" className="text-[13px] text-critical">
+            {failure}
+          </p>
+        )}
+        <div className="flex justify-between gap-2">
+          <button type="button" className="btn press" onClick={reset}>
+            Back
+          </button>
+          <button
+            type="submit"
+            className="btn btn-primary press"
+            disabled={!redirect.trim() || finish.isPending || !start.data?.url}
+          >
+            {finish.isPending ? "Finishing…" : "Finish"}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
