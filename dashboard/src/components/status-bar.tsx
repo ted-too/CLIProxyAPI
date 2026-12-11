@@ -1,21 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
-  Ban,
   CircleAlert,
-  EyeOff,
+  CircleHelp,
   LoaderCircle,
   LogIn,
   PiggyBank,
+  RotateCw,
+  ServerCrash,
   ShieldAlert,
   TriangleAlert,
   Unplug,
   type LucideIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { familyName } from "@/components/limits";
-import { Tip } from "@/components/ui";
+import { BrandIcon, Tip } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { maskLabel, parseTime, providerName, shortWhen } from "@/lib/format";
 import { useHubInfo } from "@/lib/hub-info";
@@ -28,7 +29,9 @@ type Tone = "warning" | "critical";
 type Item = {
   key: string;
   tone: Tone;
-  Icon: LucideIcon;
+  /** A status icon, or the provider whose logo stands for it. */
+  Icon?: LucideIcon;
+  brand?: string;
   /** One or two words; the rest is in the tip. */
   label: string;
   /** What the tip opens with. */
@@ -41,8 +44,9 @@ type Item = {
   href?: string;
 };
 
+// The same height and type as the page's other buttons. In a narrow bar a chip is its icon and count.
 const CHIP =
-  "inline-flex h-9 items-center gap-2 rounded-[10px] bg-fill px-3 text-[13px] font-medium text-ink no-underline outline-none transition-colors hover:bg-fill-strong focus-visible:ring-2 focus-visible:ring-line-strong";
+  "inline-flex h-10 items-center gap-2 rounded-[10px] bg-fill px-3 text-sm font-medium text-ink no-underline outline-none transition-colors hover:bg-fill-strong focus-visible:ring-2 focus-visible:ring-line-strong @3xl:px-3.5";
 
 const TONE_TEXT: Record<Tone, string> = { warning: "text-warning", critical: "text-critical" };
 const TONE_TILE: Record<Tone, string> = {
@@ -52,8 +56,8 @@ const TONE_TILE: Record<Tone, string> = {
 
 /**
  * What needs the owner. It is only there when something does, or when the
- * hub is down; it floats at the bottom of the page while there is more to
- * scroll and settles into place at the end.
+ * hub is down. While there is more page to scroll it floats over the bottom;
+ * at the end it settles into place as the last card.
  */
 export function StatusBar() {
   const { showEmails } = useSession();
@@ -63,6 +67,17 @@ export function StatusBar() {
   const credentials = useQuery(credentialsQuery);
   const report = quota.data;
   const name = (label: string) => maskLabel(label, showEmails);
+
+  // The end of the page coming into view is the bar reaching its place.
+  const end = useRef<HTMLDivElement>(null);
+  const [floating, setFloating] = useState(false);
+  useEffect(() => {
+    const mark = end.current;
+    if (!mark) return;
+    const observer = new IntersectionObserver(([entry]) => setFloating(!entry?.isIntersecting));
+    observer.observe(mark);
+    return () => observer.disconnect();
+  });
 
   const items = new Map<string, Item>();
   const add = (item: Omit<Item, "detail">, detail: string) => {
@@ -75,12 +90,33 @@ export function StatusBar() {
     } else items.set(item.key, { ...item, detail: [detail] });
   };
 
+  // The hub answering with an error of its own is not the hub being gone.
+  const hubError = [quota.error, credentials.error].find(
+    (error) => error && !(error instanceof ApiError && error.status < 500),
+  );
+  const down = hub.reachable === false;
+  if (hubError && !down) {
+    add(
+      {
+        key: "error",
+        tone: "critical",
+        Icon: ServerCrash,
+        label: "Hub error",
+        what: "The hub answered with an error, so this page may be out of date",
+      },
+      hubError.message,
+    );
+  }
+
   // An account is named once, under the most pressing thing about it.
   const named = new Set<string>();
+  const paused = new Set<string>();
   for (const file of credentials.data?.files ?? []) {
+    const resting = (file.cooldowns ?? []).length > 0 || file.quota_blocked === true;
     if (file.disabled) {
       // Paused is the owner's own choice.
       named.add(file.auth_index);
+      paused.add(file.auth_index);
     } else if (file.requires_sign_in) {
       named.add(file.auth_index);
       add(
@@ -94,7 +130,8 @@ export function StatusBar() {
         },
         name(file.email || file.name),
       );
-    } else if (file.unavailable || file.status === "error") {
+    } else if (!resting && (file.unavailable || file.status === "error")) {
+      // An account resting after a limit is the hub working, not an account down.
       named.add(file.auth_index);
       add(
         {
@@ -129,7 +166,7 @@ export function StatusBar() {
         {
           key: "unread",
           tone: "warning",
-          Icon: EyeOff,
+          Icon: CircleHelp,
           label: "Unread",
           what: "The hub cannot read the limits of",
           account: account.auth_index,
@@ -153,29 +190,29 @@ export function StatusBar() {
       `${name(advice.label)}${by === null ? "" : ` by ${shortWhen(by, now)}`}`,
     );
   }
-  // A group of models none of whose accounts has room: requests for it fail.
-  // An account that has not been read yet is not known to be full.
+  // A group of models whose every account is used up: requests for it fail.
+  // An account in its reserve still takes them, a paused one is not in play,
+  // and one that has not been read is not known to be full.
   for (const routing of report?.routing ?? []) {
-    if (routing.order.length === 0 || !routing.order.every((entry) => entry.blocked)) continue;
+    const order = routing.order.filter((entry) => !paused.has(entry.auth_index));
+    if (order.length === 0 || !order.every((entry) => entry.basis === "exhausted")) continue;
     const models = routing.models ?? [];
-    const family =
-      models.length > 0 ? familyName(models, routing.provider) : providerName(routing.provider);
+    const family = models.length > 0 ? familyName(models, routing.provider) : "";
     add(
       {
         key: `full:${routing.provider}:${models.join(",")}`,
         tone: "critical",
-        Icon: Ban,
-        label: `${family} full`,
-        what: "Requests fail until a limit refills. Every account is used up or in reserve",
+        brand: routing.provider,
+        label: family ? `${family} full` : "Full",
+        what: "Requests fail until a limit refills. Every account is used up",
         provider: routing.provider,
       },
-      models.length > 0 ? `${providerName(routing.provider)}, ${family} models` : family,
+      family
+        ? `${providerName(routing.provider)}, ${family} models`
+        : providerName(routing.provider),
     );
   }
 
-  // The hub is down when nothing answers, or the last read of it failed for a reason that is not ours.
-  const failed = quota.isError && !(quota.error instanceof ApiError && quota.error.status < 500);
-  const down = hub.reachable === false || failed;
   const list = [...items.values()];
   // Nothing wrong, nothing shown.
   if (!down && list.length === 0) return null;
@@ -183,52 +220,87 @@ export function StatusBar() {
   const needing = list.reduce((sum, item) => sum + item.detail.length, 0);
   const tone: Tone = down || list.some((item) => item.tone === "critical") ? "critical" : "warning";
   const LeadIcon = down ? Unplug : TriangleAlert;
+  const retrying = quota.isFetching || credentials.isFetching;
 
   return (
-    // The fade keeps rows from showing under and through the bar while it floats.
-    <div
-      className="sticky bottom-0 z-[2] -mx-2 mt-4 px-2 pb-4 pt-8"
-      style={{ background: "linear-gradient(to bottom, transparent, var(--hub-bg-flat) 55%)" }}
-    >
-      <aside
-        aria-label={down ? "Hub down" : "Needs you"}
-        className="flex min-h-[68px] flex-wrap items-center gap-x-4 gap-y-3 rounded-2xl border border-line-strong bg-panel py-3.5 pl-3.5 pr-4 shadow-[0_16px_40px_-12px_rgb(0_0_0/0.55)]"
+    <>
+      <div
+        className={`sticky bottom-0 z-[2] -mx-2 px-2 ${floating ? "pb-4 pt-10" : "pb-0 pt-0"}`}
+        style={
+          // Rows fade out before they reach the floating bar, so none is cut at its edge.
+          floating
+            ? { background: "linear-gradient(to bottom, transparent, var(--hub-bg-flat) 40px)" }
+            : undefined
+        }
       >
-        <span
-          aria-hidden
-          className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${TONE_TILE[tone]}`}
+        <aside
+          aria-label={down ? "Hub down" : "Needs you"}
+          className={`@container flex min-h-[72px] items-center gap-4 py-3.5 pl-4 pr-4 transition-[box-shadow,border-color] ${
+            floating
+              ? "rounded-2xl border border-line-strong bg-panel shadow-[0_16px_40px_-12px_rgb(0_0_0/0.55)]"
+              : "card"
+          }`}
         >
-          <LeadIcon size={18} />
-        </span>
-        <span className="mr-2 whitespace-nowrap text-[15px] font-semibold text-ink">
-          {down ? "Hub down" : `${needing} ${needing === 1 ? "needs" : "need"} you`}
-        </span>
-        {down ? (
-          <span className="ml-auto inline-flex items-center gap-2 pr-1 text-[13px] text-ink-muted">
-            <LoaderCircle aria-hidden size={14} className="animate-spin" />
-            Retrying
+          <span
+            aria-hidden
+            className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${TONE_TILE[tone]}`}
+          >
+            <LeadIcon size={18} />
           </span>
-        ) : (
-          <ul className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
-            {list.map((item) => (
-              <li key={item.key}>
-                <Tip text={`${item.what}: ${item.detail.join(", ")}.`} tabStop={false}>
-                  <Chip item={item}>
-                    <item.Icon aria-hidden size={15} className={TONE_TEXT[item.tone]} />
-                    {item.label}
-                    {item.detail.length > 1 && (
-                      <span className="rounded-md bg-fill-strong px-1.5 text-xs leading-5 tabular-nums text-ink-muted">
-                        {item.detail.length}
+          <span className="whitespace-nowrap text-[15px] font-semibold text-ink">
+            {down ? "Hub down" : `${needing} ${needing === 1 ? "needs" : "need"} you`}
+          </span>
+          {down ? (
+            <button
+              type="button"
+              className={`${CHIP} press ml-auto`}
+              disabled={retrying}
+              onClick={() => {
+                void quota.refetch();
+                void credentials.refetch();
+              }}
+            >
+              {retrying ? (
+                <LoaderCircle aria-hidden size={16} className="animate-spin text-ink-muted" />
+              ) : (
+                <RotateCw aria-hidden size={16} className="text-ink-muted" />
+              )}
+              {retrying ? "Retrying" : "Retry"}
+            </button>
+          ) : (
+            <ul className="flex min-w-0 flex-1 items-center justify-end gap-2">
+              {list.map((item) => (
+                <li key={item.key} className="min-w-0">
+                  <Tip
+                    text={`${item.label}. ${item.what}: ${item.detail.join(", ")}.`}
+                    tabStop={false}
+                  >
+                    <Chip item={item}>
+                      {item.brand ? (
+                        <BrandIcon provider={item.brand} size={16} />
+                      ) : (
+                        item.Icon && (
+                          <item.Icon aria-hidden size={16} className={TONE_TEXT[item.tone]} />
+                        )
+                      )}
+                      <span className="sr-only whitespace-nowrap @3xl:not-sr-only">
+                        {item.label}
                       </span>
-                    )}
-                  </Chip>
-                </Tip>
-              </li>
-            ))}
-          </ul>
-        )}
-      </aside>
-    </div>
+                      {item.detail.length > 1 && (
+                        <span className="rounded-md bg-fill-strong px-1.5 text-xs leading-5 tabular-nums text-ink-muted">
+                          {item.detail.length}
+                        </span>
+                      )}
+                    </Chip>
+                  </Tip>
+                </li>
+              ))}
+            </ul>
+          )}
+        </aside>
+      </div>
+      <div ref={end} aria-hidden className="h-px" />
+    </>
   );
 }
 
@@ -247,6 +319,7 @@ function Chip({ item, children }: { item: Item; children: ReactNode }) {
       </Link>
     );
   }
+  if (item.key === "error") return <span className={CHIP}>{children}</span>;
   return (
     <Link to="/accounts" search={item.account ? { focus: item.account } : {}} className={CHIP}>
       {children}

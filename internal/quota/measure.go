@@ -15,9 +15,14 @@ import (
 // outside the proxy moves the limit without tokens being seen, which makes
 // the account look smaller. Every model's tokens count the same, though
 // providers charge models differently against a limit, so two accounts that
-// carried different work can differ either way. Setting a new plan size
-// starts the measure again.
+// carried different work can differ either way. What is measured belongs to
+// the plan, not to the size the owner set, so setting a size leaves it alone;
+// old evidence fades instead, so a changed plan shows within a few weeks.
 const (
+	// fadeMeasuredPercent is how much observed movement is kept at full
+	// weight. Past it the totals are halved, which keeps their ratio and lets
+	// what comes next count for more.
+	fadeMeasuredPercent = 200.0
 	// sameWeekMinutes is how far a weekly reset time may move between two
 	// readings and still be the same week: full reads and response headers
 	// report it at different precisions.
@@ -120,7 +125,15 @@ func (t *Tracker) creditLocked(snapshot Snapshot) {
 		m.Tokens += m.Pending
 		m.Percent += w.UsedPercent - m.LastUsed
 		m.Pending = 0
-		m.LastUsed, m.ResetAt = w.UsedPercent, resetAt
+		m.LastUsed = w.UsedPercent
+		// A reading that does not say when the week ends does not unsay it.
+		if resetAt != 0 {
+			m.ResetAt = resetAt
+		}
+		if m.Percent > fadeMeasuredPercent {
+			m.Tokens /= 2
+			m.Percent /= 2
+		}
 	}
 }
 

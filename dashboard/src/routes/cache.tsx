@@ -257,19 +257,19 @@ function CachePage() {
                         <th scope="col" className="py-2 pr-4 font-normal">
                           Model
                         </th>
-                        <th scope="col" className="py-2 pr-4 text-right font-normal">
+                        <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
                           Requests
                         </th>
-                        <th scope="col" className="py-2 pr-4 text-right font-normal">
+                        <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
                           Tokens in
                         </th>
-                        <th scope="col" className="py-2 pr-4 text-right font-normal">
+                        <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
                           Uncached
                         </th>
-                        <th scope="col" className="py-2 pr-4 text-right font-normal">
+                        <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
                           Out
                         </th>
-                        <th scope="col" className="w-[220px] py-2 pl-4 font-normal">
+                        <th scope="col" className="w-[260px] py-2 pl-6 font-normal">
                           From cache
                         </th>
                       </tr>
@@ -300,7 +300,7 @@ function CachePage() {
                           <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
                             {compact(entry.total.output_tokens)}
                           </td>
-                          <td className="py-2.5 pl-4">
+                          <td className="py-2.5 pl-6">
                             <span className="flex items-center gap-3">
                               <span className="w-9 shrink-0 tabular-nums text-ink">
                                 {percent(entry.total.hit_rate * 100, 0)}

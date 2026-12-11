@@ -209,7 +209,8 @@ takes twice the tokens per percent. It is rough: use of an account outside
 the proxy moves its limit without tokens being seen, which makes it look
 smaller, and every model's tokens count the same though providers charge
 models differently, so accounts that carried different work can differ either
-way. Setting a different size starts an account's measure again.
+way. Setting a size leaves the measure alone; old evidence is halved past
+200% of movement, so a changed plan shows within a few weeks.
 
 ### `GET /v8/management/routing/quota/history`
 

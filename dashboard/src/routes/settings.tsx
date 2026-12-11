@@ -81,7 +81,12 @@ function SettingsPage() {
   const [fresh, setFresh] = useState<string[]>([]);
   const save = useMutation({
     mutationFn: (next: string[]) => api.setAccessKeys(next),
-    onSuccess: () => setRetiring(null),
+    onSuccess: (_, next) => {
+      setRetiring(null);
+      // The list that was saved is the list, whether or not it can be read back,
+      // so the next change is never built on an old one.
+      client.setQueryData(["access-keys"], next);
+    },
     // The hub may have changed even when it reports a failure.
     onSettled: () => client.invalidateQueries({ queryKey: ["access-keys"] }),
   });
@@ -191,6 +196,11 @@ function SettingsPage() {
                 </li>
               ))}
             </ul>
+            {keys.isError && (
+              <p role="alert" className="mt-3 text-[13px] text-warning">
+                The keys could not be read again: {keys.error.message}
+              </p>
+            )}
             {save.isError && retiring === null && (
               <p role="alert" className="mt-3 text-[13px] text-critical">
                 {save.error.message}
@@ -277,6 +287,9 @@ function SettingsPage() {
           </p>
         )}
         <div className="flex justify-end gap-2">
+          <button type="button" className="btn press" onClick={() => setRetiring(null)}>
+            Keep
+          </button>
           <button
             type="button"
             className="btn press border-transparent! bg-critical! text-white!"
@@ -284,9 +297,6 @@ function SettingsPage() {
             onClick={() => save.mutate(list.filter((entry) => entry !== retiring))}
           >
             {save.isPending ? "Retiring…" : "Retire"}
-          </button>
-          <button type="button" className="btn press" onClick={() => setRetiring(null)}>
-            Keep
           </button>
         </div>
       </Modal>

@@ -44,11 +44,6 @@ func (t *Tracker) SetSize(ctx context.Context, authIndex string, size float64) e
 		return fmt.Errorf("no credential with that auth index")
 	}
 	t.mu.Lock()
-	if previous, sized := t.sizes[authID]; sized && previous != size {
-		// A different plan takes a different number of tokens per percent;
-		// what was measured on the old one would only pull the figure off.
-		delete(t.measures, authID)
-	}
 	t.sizes[authID] = size
 	stored := make(map[string]float64, len(t.sizes))
 	for id, value := range t.sizes {

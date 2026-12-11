@@ -7,7 +7,6 @@ import {
   LogIn,
   Moon,
   Pause,
-  Play,
   Plus,
   Scale,
   ShieldAlert,
@@ -230,10 +229,17 @@ function AccountsPage() {
                 },
               }
             : {})}
-          added={
-            signIn
+          // A sign-in can save the same account under a new file name, so it is
+          // the account that is compared, not the file.
+          others={
+            signIn?.renewing
               ? files
-                  .filter((file) => !signIn.before.includes(file.name))
+                  .filter(
+                    (file) =>
+                      !signIn.before.includes(file.name) &&
+                      labelOf(file).toLowerCase() !==
+                        labelOf(signIn.renewing as Credential).toLowerCase(),
+                  )
                   .map((file) => maskLabel(labelOf(file), showEmails))
               : []
           }
@@ -245,7 +251,9 @@ function AccountsPage() {
             credential={managed}
             label={maskLabel(labelOf(managed), showEmails)}
             reading={readings.get(managed.auth_index)}
-            suggested={suggestedSize(managed.auth_index, [...readings.values()])}
+            suggested={suggestedSize(managed.auth_index, [...readings.values()], (label) =>
+              maskLabel(label, showEmails),
+            )}
             busy={
               setDisabled.isPending ||
               clearCooldown.isPending ||
@@ -284,6 +292,7 @@ const PLAN_SIZES = [1, 5, 10, 20];
 function suggestedSize(
   authIndex: string,
   accounts: QuotaAccount[],
+  name: (label: string) => string,
 ): { size: number; against: string } | null {
   const self = accounts.find((account) => account.auth_index === authIndex);
   if (!self?.measured) return null;
@@ -305,7 +314,7 @@ function suggestedSize(
   )[0];
   const set = self.size ?? 1;
   if (size === undefined || Math.max(size / set, set / size) < 1.5) return null;
-  return { size, against: yardstick.label };
+  return { size, against: name(yardstick.label) };
 }
 
 type ManageAccountProps = {
@@ -330,22 +339,28 @@ function ManageRow({
   title,
   note,
   tip,
-  danger,
+  tone,
   children,
 }: {
   Icon: LucideIcon;
   title: string;
   note?: string;
   tip: string;
-  danger?: boolean;
+  /** Colours the icon: a state that is fine, one worth a look, or a dangerous step. */
+  tone?: "good" | "warning" | "critical";
   children: ReactNode;
 }) {
+  const tile = {
+    good: "bg-good/15 text-good",
+    warning: "bg-warning/15 text-warning",
+    critical: "bg-critical/15 text-critical",
+  };
   return (
     <div className="flex h-[60px] items-center justify-between gap-4">
       <Tip text={tip} className="min-w-0 items-center gap-3 rounded-lg">
         <span
           className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${
-            danger ? "bg-critical/15 text-critical" : "bg-fill text-ink-muted"
+            tone ? tile[tone] : "bg-fill text-ink-muted"
           }`}
         >
           <Icon aria-hidden size={15} />
@@ -353,7 +368,13 @@ function ManageRow({
         {/* Not the "block" class: the dashboard's stylesheet gives that one a top margin. */}
         <span className="flex min-w-0 flex-col">
           <span className="text-[13px] font-medium text-ink">{title}</span>
-          {note && <span className="truncate text-xs text-ink-subtle">{note}</span>}
+          {note && (
+            <span
+              className={`truncate text-xs ${tone === "warning" ? "text-warning" : "text-ink-subtle"}`}
+            >
+              {note}
+            </span>
+          )}
         </span>
       </Tip>
       <span className="flex shrink-0 items-center justify-end gap-2">{children}</span>
@@ -390,7 +411,7 @@ function ManageAccount({
       : measured
         ? `≈ ${compact(measured.tokens_per_percent)} tokens per 1%`
         : undefined;
-  const wide = "min-w-[84px] justify-center";
+  const wide = "min-w-[96px] justify-center";
   return (
     <Modal
       open
@@ -398,30 +419,36 @@ function ManageAccount({
       title={label}
       description={providerName(credential.provider ?? "unknown")}
     >
-      <div className="divide-y divide-line border-y border-line">
+      <div className="-mb-2 divide-y divide-line border-t border-line">
         <ManageRow
           Icon={Scale}
           title="Plan size"
+          {...(suggested ? { tone: "warning" as const } : {})}
           {...(sizeNote ? { note: sizeNote } : {})}
           tip={
-            "How many times one percent of this account counts: 5 for a 5x plan. Accounts are added up with it, and an account with too little use of its own borrows a sized sibling's pace for its reserve." +
+            "Each 1% of this account counts this many times: 5 for a 5x plan. Accounts are added up with it, and a little-used one borrows a sized sibling's pace." +
             (suggested
-              ? ` About ${compact(measured?.tokens_per_percent ?? 0)} tokens moved it 1%; against ${suggested.against} that is nearer ${suggested.size}×, if both did similar work.`
+              ? ` ${compact(measured?.tokens_per_percent ?? 0)} tokens moved it 1%: against ${suggested.against}, nearer ${suggested.size}×.`
               : measured
                 ? ` Measured over ${measured.percent}% of use.`
                 : "")
           }
         >
-          <Segmented
-            label="Plan size"
-            value={String(size)}
-            onChange={(value) => !busy && reading && onSize(Number(value))}
-            options={sizes.map((option) => ({ id: String(option), label: `${option}×` }))}
-          />
+          {reading ? (
+            <Segmented
+              label="Plan size"
+              value={String(size)}
+              onChange={(value) => !busy && onSize(Number(value))}
+              options={sizes.map((option) => ({ id: String(option), label: `${option}×` }))}
+            />
+          ) : (
+            <span className="text-xs text-ink-subtle">Not read yet</span>
+          )}
         </ManageRow>
         <ManageRow
-          Icon={credential.disabled ? Pause : Play}
+          Icon={credential.disabled ? Pause : Check}
           title={credential.disabled ? "Paused" : "Active"}
+          {...(credential.disabled ? {} : { tone: "good" as const })}
           tip={
             credential.disabled
               ? "It takes nothing new until you resume it."
@@ -458,8 +485,8 @@ function ManageAccount({
         </ManageRow>
         <ManageRow
           Icon={Trash2}
-          title={removing ? "Remove it?" : "Remove"}
-          danger={removing}
+          title={removing ? "Remove it?" : "Account"}
+          {...(removing ? { tone: "critical" as const } : {})}
           {...(removing ? { note: "Sign in to add it back" } : {})}
           tip="Deletes the hub's sign-in for this account. Its conversations move to other accounts and send their prompts again. To stop using it for a while, pause it."
         >
@@ -467,7 +494,7 @@ function ManageAccount({
             // Keep sits where "Remove…" was, so a double click does not remove.
             <>
               <SmallButton
-                className="border-transparent! bg-critical! text-white!"
+                className={`${wide} border-transparent! bg-critical! text-white!`}
                 disabled={busy}
                 onClick={onRemove}
               >
@@ -478,7 +505,7 @@ function ManageAccount({
               </SmallButton>
             </>
           ) : (
-            <SmallButton className={wide} onClick={() => setRemoving(true)}>
+            <SmallButton className={`${wide} text-critical!`} onClick={() => setRemoving(true)}>
               Remove…
             </SmallButton>
           )}
@@ -568,18 +595,21 @@ function State({
 function AddAccount({
   open,
   renewing,
-  added,
+  others,
   onClose,
   onAdded,
 }: {
   open: boolean;
   /** The account being signed in again, when it is not a new one. */
   renewing?: { provider: string; label: string };
-  /** Accounts that were not there when the sign-in began. */
-  added: string[];
+  /** Accounts other than that one that appeared since the sign-in began. */
+  others: string[];
   onClose: () => void;
-  onAdded: () => void;
+  /** Reads the accounts again; done when the new list is in. */
+  onAdded: () => Promise<unknown>;
 }) {
+  // The result is told once the new list of accounts is in, so it does not change after being read.
+  const [listed, setListed] = useState(false);
   const [provider, setProvider] = useState<string | null>(renewing?.provider ?? null);
   // Asking again gets a fresh sign-in page.
   const [attempt, setAttempt] = useState(0);
@@ -609,13 +639,14 @@ function AddAccount({
     (finish.isSuccess || status.dataUpdatedAt > start.dataUpdatedAt);
 
   useEffect(() => {
-    if (signedIn) onAdded();
+    if (signedIn) void onAdded().finally(() => setListed(true));
   }, [signedIn, onAdded]);
 
   const reset = () => {
     setProvider(null);
     setRedirect("");
     setAttempt((value) => value + 1);
+    setListed(false);
     finish.reset();
   };
   const close = () => {
@@ -633,9 +664,9 @@ function AddAccount({
     finish.error?.message ??
     (status.data?.status === "error" ? status.data.error : undefined);
 
-  if (signedIn) {
+  if (signedIn && listed) {
     // Signing in again as someone else adds an account and leaves the old one as it was.
-    const other = renewing && added.length > 0 ? added.join(", ") : "";
+    const other = renewing ? others.join(", ") : "";
     return (
       <Modal
         open={open}
@@ -753,16 +784,16 @@ function AddAccount({
             {failure}
           </p>
         )}
-        <div className="flex justify-between gap-2">
+        <div className="flex justify-end gap-2">
           <button type="button" className="btn press" onClick={renewing ? close : reset}>
             {renewing ? "Cancel" : "Back"}
           </button>
           <button
             type="submit"
             className="btn btn-primary press"
-            disabled={!redirect.trim() || finish.isPending || !start.data?.url}
+            disabled={!redirect.trim() || finish.isPending || signedIn || !start.data?.url}
           >
-            {finish.isPending ? "Finishing…" : "Finish"}
+            {finish.isPending || signedIn ? "Finishing…" : "Finish"}
           </button>
         </div>
       </form>

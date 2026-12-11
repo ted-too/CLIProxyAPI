@@ -12,6 +12,7 @@ import { StatusBar } from "@/components/status-bar";
 import { Empty, Tip } from "@/components/ui";
 import { ago, formatDate, parseTime } from "@/lib/format";
 import { historyByAccount, providersOf } from "@/lib/pool";
+import { useHubInfo } from "@/lib/hub-info";
 import { credentialsQuery, historyQuery, useQuota, useRefreshQuota } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import { useNow } from "@/lib/use-now";
@@ -110,6 +111,7 @@ function QuotaPage() {
   const history = useQuery(historyQuery(historyDays));
   const credentials = useQuery(credentialsQuery);
   const refresh = useRefreshQuota();
+  const hub = useHubInfo();
   const byAccount = useMemo(() => historyByAccount(history.data?.accounts), [history.data]);
   const states = useMemo(
     () => new Map((credentials.data?.files ?? []).map((file) => [file.auth_index, file])),
@@ -239,7 +241,7 @@ function QuotaPage() {
         {quota.isError && !report && (
           <Empty title="The hub could not be reached">{quota.error.message}</Empty>
         )}
-        {refresh.isError && (
+        {refresh.isError && hub.reachable !== false && (
           <p role="alert" className="mb-3 text-[13px] text-critical">
             Refresh failed: {refresh.error.message}
           </p>

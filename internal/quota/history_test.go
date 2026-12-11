@@ -381,7 +381,7 @@ func TestTokensPerPercentIsMeasuredFromWhatPassesThrough(t *testing.T) {
 	}
 }
 
-func TestANewPlanSizeStartsTheMeasureAgain(t *testing.T) {
+func TestSettingAPlanSizeKeepsWhatWasMeasured(t *testing.T) {
 	ctx := context.Background()
 	auth := &coreauth.Auth{ID: "a", Provider: "claude"}
 	tracker := NewTracker()
@@ -392,22 +392,44 @@ func TestANewPlanSizeStartsTheMeasureAgain(t *testing.T) {
 		defer tracker.mu.Unlock()
 		return tracker.measuredLocked("a")
 	}
-	if errSet := tracker.SetSize(ctx, auth.EnsureIndex(), 5); errSet != nil {
-		t.Fatalf("set size: %v", errSet)
+	spend := func(n int64) {
+		tracker.mu.Lock()
+		tracker.countTokensLocked("a", tokens("a", "claude-opus-5-5", n, 0, 0))
+		tracker.mu.Unlock()
 	}
 	reading(tracker, "a", testNow, weekly(10, week))
-	tracker.mu.Lock()
-	tracker.countTokensLocked("a", tokens("a", "claude-opus-5-5", 4_000_000, 0, 0))
-	tracker.mu.Unlock()
+	spend(4_000_000)
 	reading(tracker, "a", testNow.Add(10*time.Minute), weekly(14, week))
-	if measured() == nil {
-		t.Fatal("expected an estimate")
+	// What a percent takes belongs to the plan, not to the label the owner
+	// gives it: correcting the size must not throw the evidence away.
+	for _, size := range []float64{5, 10} {
+		if errSet := tracker.SetSize(ctx, auth.EnsureIndex(), size); errSet != nil {
+			t.Fatalf("set size: %v", errSet)
+		}
+		if got := measured(); got == nil || got.TokensPerPercent != 1_000_000 {
+			t.Fatalf("after size %g: %+v", size, got)
+		}
 	}
-	// Setting the same size again changes nothing.
-	if errSet := tracker.SetSize(ctx, auth.EnsureIndex(), 5); errSet != nil || measured() == nil {
-		t.Fatalf("same size: err %v, measured %+v", errSet, measured())
+
+	// A rise read without a reset time does not forget when the week ends, so
+	// the next week is still seen as a new one and nothing is credited across.
+	spend(1_000_000)
+	reading(tracker, "a", testNow.Add(20*time.Minute), Window{ID: "seven_day", Kind: KindWeekly, UsedPercent: 15})
+	spend(50_000_000)
+	reading(tracker, "a", testNow.Add(30*time.Minute), weekly(20, "2026-12-21T07:00:00Z"))
+	if got := measured(); got == nil || got.TokensPerPercent != 1_000_000 || got.Percent != 5 {
+		t.Fatalf("across a week boundary: %+v", got)
 	}
-	if errSet := tracker.SetSize(ctx, auth.EnsureIndex(), 10); errSet != nil || measured() != nil {
-		t.Fatalf("new size: err %v, measured %+v", errSet, measured())
+}
+
+func TestOldMeasurementsFade(t *testing.T) {
+	m := &measure{Seen: true, LastUsed: 10, Tokens: 199e6, Percent: 199, Pending: 3e6}
+	tracker := NewTracker()
+	tracker.measures["a"] = m
+	tracker.mu.Lock()
+	tracker.creditLocked(Snapshot{AuthID: "a", Windows: []Window{{ID: "seven_day", Kind: KindWeekly, UsedPercent: 13}}})
+	tracker.mu.Unlock()
+	if m.Percent != 101 || m.Tokens != 101e6 {
+		t.Fatalf("faded to %+v", m)
 	}
 }
