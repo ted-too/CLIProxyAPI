@@ -164,7 +164,8 @@ export function Shell({ title, children }: ShellProps) {
               >
                 <PanelIcon side="left" open={navOpen} size={15} />
               </button>
-              <span className="main-bar-title">{hubName}</span>
+              {/* The open rail already says the name beside the mark. */}
+              {!navOpen && <span className="main-bar-title">{hubName}</span>}
             </header>
             <div className="main-scroll">
               <div key={path} className="page">
