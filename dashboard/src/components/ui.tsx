@@ -2,6 +2,7 @@ import Claude from "@thesvg/react/claude";
 import Codex from "@thesvg/react/codex";
 import Gemini from "@thesvg/react/gemini";
 import Antigravity from "@thesvg/react/google-antigravity";
+import { LoaderCircle } from "lucide-react";
 import {
   useId,
   useRef,
@@ -211,6 +212,50 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
     <div className="empty enter" style={{ "--i": 2 } as CSSProperties}>
       <p className="empty-title">{title}</p>
       {children && <p className="empty-sub">{children}</p>}
+    </div>
+  );
+}
+
+/** A turning ring: something was asked for and has not come back yet. */
+export function Spinner({ size = 14, className }: { size?: number; className?: string }) {
+  return (
+    <LoaderCircle aria-hidden size={size} className={cn("shrink-0 animate-spin", className)} />
+  );
+}
+
+/**
+ * A button's label. While the button's action runs a spinner stands where its
+ * icon does, so a press that takes a moment is seen to be working.
+ */
+export function ButtonLabel({
+  busy,
+  icon,
+  children,
+}: {
+  busy: boolean;
+  icon?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <span className="inline-flex items-center justify-center gap-1.5">
+      {busy ? <Spinner /> : icon}
+      {children}
+    </span>
+  );
+}
+
+/**
+ * Stands where a page's content will be while its first read is on the way.
+ * It waits a moment before showing, so a quick read does not flash it.
+ */
+export function Loading({ what }: { what: string }) {
+  return (
+    <div
+      role="status"
+      className="late flex h-48 items-center justify-center gap-2 text-[13px] text-ink-subtle"
+    >
+      <Spinner />
+      Loading {what}…
     </div>
   );
 }

@@ -31,7 +31,17 @@ import { Modal } from "@/components/modal";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { BrandIcon, Empty, Pill, SmallButton, Tip, providerColor } from "@/components/ui";
+import {
+  BrandIcon,
+  ButtonLabel,
+  Empty,
+  Loading,
+  Pill,
+  SmallButton,
+  Spinner,
+  Tip,
+  providerColor,
+} from "@/components/ui";
 import { api } from "@/lib/api";
 import {
   compact,
@@ -180,6 +190,7 @@ function AccountsPage() {
           }
         />
 
+        {credentials.isPending && <Loading what="accounts" />}
         {credentials.isError && !credentials.data && (
           <Empty title="The hub could not be reached">{credentials.error.message}</Empty>
         )}
@@ -260,12 +271,18 @@ function AccountsPage() {
             suggested={suggestedSize(managed.auth_index, [...readings.values()], (label) =>
               maskLabel(label, showEmails),
             )}
-            busy={
-              setDisabled.isPending ||
-              clearCooldown.isPending ||
-              setSize.isPending ||
-              remove.isPending
+            working={
+              setSize.isPending
+                ? "size"
+                : setDisabled.isPending
+                  ? "pause"
+                  : clearCooldown.isPending
+                    ? "retry"
+                    : remove.isPending
+                      ? "remove"
+                      : null
             }
+            {...(setSize.isPending ? { sizing: setSize.variables.size } : {})}
             error={
               (setDisabled.error ?? clearCooldown.error ?? setSize.error ?? remove.error)?.message
             }
@@ -329,7 +346,10 @@ type ManageAccountProps = {
   credential: Credential;
   label: string;
   reading: QuotaAccount | undefined;
-  busy: boolean;
+  /** The change being saved, if one is. Nothing else can be started until it is in. */
+  working: "size" | "pause" | "retry" | "remove" | null;
+  /** The plan size being saved, shown as chosen before the hub confirms it. */
+  sizing?: number;
   error: string | undefined;
   onClose: () => void;
   onPause: (disabled: boolean) => void;
@@ -393,7 +413,8 @@ function ManageAccount({
   credential,
   label,
   reading,
-  busy,
+  working,
+  sizing,
   error,
   onClose,
   onPause,
@@ -404,8 +425,9 @@ function ManageAccount({
   suggested,
 }: ManageAccountProps) {
   const [removing, setRemoving] = useState(false);
+  const busy = working !== null;
   const resting = (credential.cooldowns ?? []).length > 0 || credential.quota_blocked === true;
-  const size = reading?.size ?? 1;
+  const size = sizing ?? reading?.size ?? 1;
   const sizes = PLAN_SIZES.includes(size)
     ? PLAN_SIZES
     : [...PLAN_SIZES, size].toSorted((a, b) => a - b);
@@ -442,12 +464,15 @@ function ManageAccount({
           }
         >
           {reading ? (
-            <Segmented
-              label="Plan size"
-              value={String(size)}
-              onChange={(value) => !busy && onSize(Number(value))}
-              options={sizes.map((option) => ({ id: String(option), label: `${option}×` }))}
-            />
+            <>
+              {working === "size" && <Spinner className="text-ink-subtle" />}
+              <Segmented
+                label="Plan size"
+                value={String(size)}
+                onChange={(value) => !busy && Number(value) !== size && onSize(Number(value))}
+                options={sizes.map((option) => ({ id: String(option), label: `${option}×` }))}
+              />
+            </>
           ) : (
             <span className="text-xs text-ink-subtle">Not read yet</span>
           )}
@@ -477,9 +502,12 @@ function ManageAccount({
           <SmallButton
             className={wide}
             disabled={busy}
+            aria-busy={working === "pause"}
             onClick={() => onPause(!credential.disabled)}
           >
-            {credential.disabled ? "Resume" : "Pause"}
+            <ButtonLabel busy={working === "pause"}>
+              {credential.disabled ? "Resume" : "Pause"}
+            </ButtonLabel>
           </SmallButton>
         </ManageRow>
         {resting && (
@@ -488,8 +516,13 @@ function ManageAccount({
             title="Resting"
             tip={`${credential.status_message || "Waiting out a limit the provider reported."} Retry skips the wait.`}
           >
-            <SmallButton className={wide} disabled={busy} onClick={onRetry}>
-              Retry
+            <SmallButton
+              className={wide}
+              disabled={busy}
+              aria-busy={working === "retry"}
+              onClick={onRetry}
+            >
+              <ButtonLabel busy={working === "retry"}>Retry</ButtonLabel>
             </SmallButton>
           </ManageRow>
         )}
@@ -515,16 +548,21 @@ function ManageAccount({
               <SmallButton
                 className={`${wide} border-transparent! bg-critical! text-white!`}
                 disabled={busy}
+                aria-busy={working === "remove"}
                 onClick={onRemove}
               >
-                Remove
+                <ButtonLabel busy={working === "remove"}>Remove</ButtonLabel>
               </SmallButton>
-              <SmallButton className={wide} onClick={() => setRemoving(false)}>
+              <SmallButton className={wide} disabled={busy} onClick={() => setRemoving(false)}>
                 Keep
               </SmallButton>
             </>
           ) : (
-            <SmallButton className={`${wide} text-critical!`} onClick={() => setRemoving(true)}>
+            <SmallButton
+              className={`${wide} text-critical!`}
+              disabled={busy}
+              onClick={() => setRemoving(true)}
+            >
               Remove…
             </SmallButton>
           )}
@@ -706,12 +744,18 @@ function AddAccount({
     queryKey: ["sign-in-status", state],
     queryFn: () => api.signInStatus(state ?? ""),
     enabled: open && Boolean(state),
-    refetchInterval: (query) => (query.state.data?.status === "wait" ? 2000 : false),
+    // Once the address is handed over the answer is seconds away, so it is asked for more often.
+    refetchInterval: (query) =>
+      query.state.data?.status === "wait" ? (finish.isSuccess ? 700 : 2000) : false,
   });
   const signedIn =
     Boolean(state) &&
     status.data?.status === "ok" &&
     (finish.isSuccess || status.dataUpdatedAt > start.dataUpdatedAt);
+  // The hub takes the address at once and then trades it for access with the
+  // provider, which takes a few seconds more. All of that is "finishing".
+  const finishing =
+    finish.isPending || signedIn || (finish.isSuccess && status.data?.status !== "error");
 
   useEffect(() => {
     if (signedIn) void onAdded().finally(() => setListed(true));
@@ -731,7 +775,8 @@ function AddAccount({
   const choose = (name: string) => setProvider(name);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (provider && redirect.trim()) finish.mutate({ provider, url: redirect.trim() });
+    if (provider && redirect.trim() && !finishing)
+      finish.mutate({ provider, url: redirect.trim() });
   };
 
   const failure =
@@ -827,7 +872,8 @@ function AddAccount({
               <ExternalLink aria-hidden size={13} />
             </a>
           ) : (
-            <span className="text-[13px] text-ink-subtle">
+            <span className="inline-flex items-center gap-1.5 text-[13px] text-ink-subtle">
+              {!start.isError && <Spinner />}
               {start.isError ? "Failed" : "Preparing…"}
             </span>
           )}
@@ -847,6 +893,7 @@ function AddAccount({
           <input
             id="sign-in-redirect"
             value={redirect}
+            readOnly={finishing}
             onChange={(event) => setRedirect(event.target.value)}
             placeholder="http://localhost:…/callback?code=…"
             autoComplete="off"
@@ -866,9 +913,10 @@ function AddAccount({
           <button
             type="submit"
             className="btn btn-primary press"
-            disabled={!redirect.trim() || finish.isPending || signedIn || !start.data?.url}
+            disabled={!redirect.trim() || finishing || !start.data?.url}
+            aria-busy={finishing}
           >
-            {finish.isPending || signedIn ? "Finishing…" : "Finish"}
+            <ButtonLabel busy={finishing}>{finishing ? "Finishing…" : "Finish"}</ButtonLabel>
           </button>
         </div>
       </form>

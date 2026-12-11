@@ -20,7 +20,7 @@ import { PageHeader } from "@/components/page-header";
 import { problemKind } from "@/components/problems";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { BrandIcon, Empty, Pill, Tip } from "@/components/ui";
+import { BrandIcon, ButtonLabel, Empty, Loading, Pill, Tip } from "@/components/ui";
 import {
   ACTIVE_MS,
   addUp,
@@ -161,7 +161,11 @@ function ActivityPage() {
 
   return (
     <Shell title="Activity">
-      <div className="page-content">
+      {/* While another span loads, the list keeps what it had, dimmed. */}
+      <div
+        className="page-content"
+        style={activity.isPlaceholderData ? { opacity: 0.6 } : undefined}
+      >
         <PageHeader
           title="Activity"
           sub={
@@ -173,6 +177,7 @@ function ActivityPage() {
           }
         />
 
+        {activity.isPending && <Loading what="activity" />}
         {activity.isError && !activity.data && (
           <Empty title="The hub could not be reached">{activity.error.message}</Empty>
         )}
@@ -763,8 +768,14 @@ function MoveDialog({
         <button type="button" className="btn press" onClick={onClose}>
           Keep
         </button>
-        <button type="button" className="btn btn-primary press" disabled={busy} onClick={onMove}>
-          {busy ? "Moving…" : "Move"}
+        <button
+          type="button"
+          className="btn btn-primary press"
+          disabled={busy}
+          aria-busy={busy}
+          onClick={onMove}
+        >
+          <ButtonLabel busy={busy}>{busy ? "Moving…" : "Move"}</ButtonLabel>
         </button>
       </div>
     </Modal>

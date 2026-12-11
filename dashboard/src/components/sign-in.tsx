@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 
 import { HubMark } from "@/components/hub-mark";
+import { ButtonLabel } from "@/components/ui";
 import { useTheme } from "@/components/shell";
 import { api } from "@/lib/api";
 import { useHubInfo } from "@/lib/hub-info";
@@ -58,8 +59,11 @@ export function SignIn() {
                 type="submit"
                 className="btn btn-primary press"
                 disabled={verify.isPending || !key.trim()}
+                aria-busy={verify.isPending}
               >
-                {verify.isPending ? "Checking…" : "Sign in"}
+                <ButtonLabel busy={verify.isPending}>
+                  {verify.isPending ? "Checking…" : "Sign in"}
+                </ButtonLabel>
               </button>
             </div>
           </form>

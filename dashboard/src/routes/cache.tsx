@@ -7,7 +7,7 @@ import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { BrandAvatar, BrandIcon, Empty, Tip, providerColor } from "@/components/ui";
+import { BrandAvatar, BrandIcon, Empty, Loading, Tip, providerColor } from "@/components/ui";
 import { compact, maskLabel, percent } from "@/lib/format";
 import { cacheQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
@@ -108,6 +108,7 @@ function CachePage() {
           }
         />
 
+        {cache.isPending && <Loading what="cache use" />}
         {cache.isError && !report && (
           <Empty title="The hub could not be reached">{cache.error.message}</Empty>
         )}

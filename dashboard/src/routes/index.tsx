@@ -9,7 +9,7 @@ import { ProviderTabs } from "@/components/provider-tabs";
 import { ProviderSection, type QuotaView } from "@/components/quota/provider-section";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { Empty, Tip } from "@/components/ui";
+import { Empty, Loading, Tip } from "@/components/ui";
 import { ago, formatDate, parseTime } from "@/lib/format";
 import { historyByAccount, providersOf } from "@/lib/pool";
 import { useHubInfo } from "@/lib/hub-info";
@@ -238,6 +238,7 @@ function QuotaPage() {
           </span>
         </div>
 
+        {quota.isPending && <Loading what="quota" />}
         {quota.isError && !report && (
           <Empty title="The hub could not be reached">{quota.error.message}</Empty>
         )}

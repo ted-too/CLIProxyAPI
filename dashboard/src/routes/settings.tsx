@@ -7,7 +7,7 @@ import { Modal } from "@/components/modal";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { BrandIcon, Empty, Pill, Tip } from "@/components/ui";
+import { BrandIcon, ButtonLabel, Empty, Loading, Pill, Tip } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useHubInfo } from "@/lib/hub-info";
 import { quotaQuery } from "@/lib/queries";
@@ -109,6 +109,7 @@ function SettingsPage() {
       <div className="page-content">
         <PageHeader title="Settings" sub="Keys and client setup" />
 
+        {keys.isPending && <Loading what="settings" />}
         {keys.isError && !keys.data && (
           <Empty title="The hub could not be reached">{keys.error.message}</Empty>
         )}
@@ -141,16 +142,19 @@ function SettingsPage() {
                     type="button"
                     className="btn press"
                     disabled={save.isPending}
+                    aria-busy={save.isPending && retiring === null}
                     onClick={() => {
                       const added = newKey();
                       setFresh((value) => [...value, added]);
                       save.mutate([...list, added]);
                     }}
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      <Plus aria-hidden size={14} />
+                    <ButtonLabel
+                      busy={save.isPending && retiring === null}
+                      icon={<Plus aria-hidden size={14} />}
+                    >
                       New key
-                    </span>
+                    </ButtonLabel>
                   </button>
                 </Tip>
               </span>
@@ -294,9 +298,12 @@ function SettingsPage() {
             type="button"
             className="btn press border-transparent! bg-critical! text-white!"
             disabled={save.isPending}
+            aria-busy={save.isPending}
             onClick={() => save.mutate(list.filter((entry) => entry !== retiring))}
           >
-            {save.isPending ? "Retiring…" : "Retire"}
+            <ButtonLabel busy={save.isPending}>
+              {save.isPending ? "Retiring…" : "Retire"}
+            </ButtonLabel>
           </button>
         </div>
       </Modal>
