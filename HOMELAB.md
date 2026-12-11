@@ -181,6 +181,15 @@ Query: `model` (return only the order this model gets), `refresh`:
 provider), `redeem_before_expiry`, `let_expire` (nothing to refill) or `hold`.
 `urgency` is `urgent`, `soon` or `none`.
 
+### `PUT /v8/management/routing/quota/size`
+
+Body: `{"auth_index": "...", "size": 5}`. Sets a credential's plan size: how
+much allowance its limits hold relative to a base plan (5 for a "5x" plan, 1
+by default, 0.1 to 100). The owner sets it; it is never read from a provider's
+plan name, and routing does not use it. It is kept in the KV store with no
+expiry and reported as `accounts[].size`. The dashboard counts each percent of
+an account as that many pool points, so a 10x and a 5x make a 1500% pool.
+
 ### `GET /v8/management/routing/quota/history`
 
 Query: `days` (default 14, max 35). Asks no provider.
