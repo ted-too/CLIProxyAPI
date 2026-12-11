@@ -196,15 +196,20 @@ much allowance its limits hold relative to a base plan (5 for a "5x" plan, 1
 by default, 0.1 to 100). The owner sets it; it is never read from a provider's
 plan name. Routing uses it only to scale a borrowed pace between sized
 accounts when sizing a reserve. It is kept in the KV store with no
-expiry and reported as `accounts[].size`. The dashboard counts each percent of
-an account as that many pool points, so a 10x and a 5x make a 1500% pool.
+expiry and reported as `accounts[].size`, with `accounts[].size_set` saying
+whether the owner set it (routing ignores sizes nobody set). The dashboard
+counts each percent of an account as that many pool points, so a 10x and a 5x
+make a 1500% pool.
 
 The report also carries `accounts[].measured` once enough use has been seen:
 `tokens_per_percent` (weighted tokens it has taken to move the weekly limit by
 one percent, with cache reads counted at a tenth) and `percent` (how much
 movement that rests on). It is the check on `size`: an account twice the size
-takes twice the tokens per percent. Use of an account outside the proxy moves
-its limit without tokens being seen, so the figure is a lower bound.
+takes twice the tokens per percent. It is rough: use of an account outside
+the proxy moves its limit without tokens being seen, which makes it look
+smaller, and every model's tokens count the same though providers charge
+models differently, so accounts that carried different work can differ either
+way. Setting a different size starts an account's measure again.
 
 ### `GET /v8/management/routing/quota/history`
 
