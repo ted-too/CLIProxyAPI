@@ -91,7 +91,7 @@ function LimitCell({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(left)}
-        title={`${window.label}: ${percent(used)} used. The hub keeps the last ${percent(reserve, 0)} in reserve.`}
+        title={`${window.label}: ${percent(used)} used. The hub keeps the last ${percent(reserve, 0)} in reserve${window.pace_from ? ", sized from another account's pace and the plan sizes" : ""}.`}
         className={cn(
           "relative mt-1.5 h-1.5 rounded-full",
           empty ? "text-critical" : tight ? "text-warning" : "",

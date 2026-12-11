@@ -68,6 +68,14 @@ work at the recent pace, between 5% and 50% for a session window and between
 2% and 10% for a weekly one. The pace is measured between two rises in the
 reading, because some providers report whole percents.
 
+Where the owner has set plan sizes (below), an account can also size its
+reserve from the pace measured on another account of the same provider,
+scaled by the two sizes: work that fills 1% of a 10x plan fills 2% of a 5x.
+A new or idle account then starts with a sensible reserve instead of the
+floor. The window reports whose pace it used as `pace_from`. This is the only
+place routing uses plan sizes; `borrowPaceAcrossAccounts` in
+`internal/quota/live.go` turns it off.
+
 A window seen full or inside its reserve stays that way until its reset time,
 however old the reading: usage only grows inside a window. A full read
 (triggered by the next pick or report) corrects it after a banked reset is
@@ -186,7 +194,8 @@ provider), `redeem_before_expiry`, `let_expire` (nothing to refill) or `hold`.
 Body: `{"auth_index": "...", "size": 5}`. Sets a credential's plan size: how
 much allowance its limits hold relative to a base plan (5 for a "5x" plan, 1
 by default, 0.1 to 100). The owner sets it; it is never read from a provider's
-plan name, and routing does not use it. It is kept in the KV store with no
+plan name. Routing uses it only to scale a borrowed pace between sized
+accounts when sizing a reserve. It is kept in the KV store with no
 expiry and reported as `accounts[].size`. The dashboard counts each percent of
 an account as that many pool points, so a 10x and a 5x make a 1500% pool.
 

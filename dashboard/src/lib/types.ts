@@ -10,6 +10,8 @@ export type QuotaWindow = {
   resets_at?: string;
   burn_percent_per_minute?: number;
   reserve_percent?: number;
+  /** Auth index of the account whose measured pace sized this reserve, when it was not its own. */
+  pace_from?: string;
 };
 
 export type BankedReset = {

@@ -40,6 +40,9 @@ type Window struct {
 	// ReservePercent is the share of the window kept free: new sessions avoid
 	// the account once less than this is left.
 	ReservePercent float64 `json:"reserve_percent,omitempty"`
+	// PaceFrom is the auth index of the credential whose measured pace this
+	// window's reserve was sized from, when it was not its own.
+	PaceFrom string `json:"pace_from,omitempty"`
 }
 
 // AppliesTo reports whether the window limits the given model. An empty model

@@ -127,12 +127,56 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 		if !snapshot.UsageAt.IsZero() {
 			state.observe(snapshot.UsageAt, w.UsedPercent, w.ResetsAt)
 		}
-		w.BurnPercentPerMinute = math.Round(state.paceAt(now)*10000) / 10000
-		w.ReservePercent = math.Round(reserveFor(w.Kind, state.paceAt(now))*10) / 10
+		pace := state.paceAt(now)
+		if borrowPaceAcrossAccounts {
+			if borrowed, from := t.borrowedPaceLocked(snapshot, w.ID, now); borrowed > pace {
+				pace = borrowed
+				w.PaceFrom = from
+			}
+		}
+		w.BurnPercentPerMinute = math.Round(pace*10000) / 10000
+		w.ReservePercent = math.Round(reserveFor(w.Kind, pace)*10) / 10
 	}
 	snapshot.Windows = windows
 	snapshot.Size = t.sizeLocked(authID)
 	return snapshot, true
+}
+
+// borrowPaceAcrossAccounts lets an account size its reserve from the pace
+// measured on another account of the same provider, scaled by the plan sizes
+// the owner set. The pace of work follows the person, not the account: an
+// account that is new or has been idle would otherwise fall back to the fixed
+// floor, which is little room on a small plan. It rests on the plan sizes
+// being right, so it only applies between accounts the owner has sized; set
+// this to false to go back to each account's own pace only.
+const borrowPaceAcrossAccounts = true
+
+// borrowedPaceLocked returns the fastest pace measured for the same window on
+// another credential of the same provider, converted to this credential's
+// scale, and that credential's auth index. Work that fills 1% of a 10x plan
+// fills 2% of a 5x plan. Callers hold t.mu.
+func (t *Tracker) borrowedPaceLocked(self Snapshot, windowID string, now time.Time) (float64, string) {
+	// Only between accounts the owner has sized: an unsized account's default
+	// of 1 is not a claim that it is as big as its neighbour.
+	size, sized := t.sizes[self.AuthID]
+	if !sized {
+		return 0, ""
+	}
+	best, from := 0.0, ""
+	for otherID, other := range t.snapshots {
+		otherSize, otherSized := t.sizes[otherID]
+		if otherID == self.AuthID || other.Provider != self.Provider || !otherSized {
+			continue
+		}
+		state := t.burn[otherID+"|"+windowID]
+		if state == nil {
+			continue
+		}
+		if scaled := state.paceAt(now) * otherSize / size; scaled > best {
+			best, from = scaled, other.AuthIndex
+		}
+	}
+	return best, from
 }
 
 // overlay applies a live usage report to a snapshot. Known windows take the

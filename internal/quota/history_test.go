@@ -270,3 +270,54 @@ func TestPlanSizesAreSetByTheOwnerAndSurviveARestart(t *testing.T) {
 		t.Fatalf("size after a restart %+v", got)
 	}
 }
+
+func TestReserveBorrowsPaceFromASiblingScaledByPlanSize(t *testing.T) {
+	tracker := NewTracker()
+	week := weekly(40, "2026-12-14T07:00:00Z")
+	tracker.sizes["big"], tracker.sizes["small"] = 10, 5
+
+	// The 10x account has been working: its 5-hour window fills 0.5% a minute.
+	feed(tracker, "big", testNow, 0, 9, week)
+	feed(tracker, "big", testNow, 5, 10, week)
+	big := feed(tracker, "big", testNow, 25, 20, week)
+	if w, _ := big.window("five_hour"); w.BurnPercentPerMinute != 0.5 || w.ReservePercent != 10 || w.PaceFrom != "" {
+		t.Fatalf("big %+v", w)
+	}
+
+	// The 5x account has only just been read. The same work fills it twice as
+	// fast, so it starts with twice the reserve instead of the floor.
+	small := feed(tracker, "small", testNow, 25, 30, week)
+	w, _ := small.window("five_hour")
+	if w.BurnPercentPerMinute != 1 || w.ReservePercent != 20 || w.PaceFrom != "idx-big" {
+		t.Fatalf("small %+v", w)
+	}
+	now := testNow.Add(25 * time.Minute)
+	// 82% used is inside a 20% reserve but would not be inside the 5% floor.
+	tight := feed(tracker, "small", testNow, 26, 82, week)
+	if out := outlookFor(tight, "m", now.Add(time.Minute)); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
+		t.Fatalf("small plan near its borrowed reserve %+v", out)
+	}
+
+	// An account's own faster pace still wins over a borrowed one.
+	feed(tracker, "small", testNow, 30, 90, week)
+	own := feed(tracker, "small", testNow, 34, 98, week)
+	if w, _ = own.window("five_hour"); w.BurnPercentPerMinute != 2 || w.PaceFrom != "" {
+		t.Fatalf("own pace %+v", w)
+	}
+
+	// An account nobody has sized neither lends nor borrows.
+	unsized := feed(tracker, "unsized", testNow, 34, 30, week)
+	if w, _ = unsized.window("five_hour"); w.PaceFrom != "" || w.ReservePercent != minReservePercent {
+		t.Fatalf("unsized %+v", w)
+	}
+
+	// Another provider's pace is never borrowed.
+	other := snapshot("gemini", []Window{{ID: "five_hour", Kind: KindSession, UsedPercent: 10, ResetsAt: at("2026-12-10T19:00:00Z")}})
+	other.Provider, other.UsageAt = "antigravity", testNow
+	tracker.Put(other)
+	tracker.sizes["gemini"] = 5
+	view, _ := tracker.view(nil, "gemini", now)
+	if w, _ = view.window("five_hour"); w.PaceFrom != "" || w.ReservePercent != minReservePercent {
+		t.Fatalf("other provider %+v", w)
+	}
+}
