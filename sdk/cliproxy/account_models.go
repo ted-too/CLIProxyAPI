@@ -133,7 +133,8 @@ func (s *Service) freeConversation(sessionID string) {
 		return
 	}
 	if result := s.coreManager.InvalidateSessionAffinity(normalized); result.Removed > 0 {
-		log.Infof("cache: a conversation quiet past its cache lifetime is routed afresh by its next request (session=%.12s)", normalized)
+		// The same eight characters the dashboard shows for it.
+		log.Infof("cache: a conversation quiet past its cache lifetime is routed afresh by its next request (session=%.8s)", normalized[strings.LastIndex(normalized, ":")+1:])
 	}
 }
 
