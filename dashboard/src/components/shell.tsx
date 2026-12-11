@@ -13,6 +13,8 @@ import {
 import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "react";
 
 import { PanelIcon } from "@/components/analytics-dashboard/icons";
+import { HubMark } from "@/components/hub-mark";
+import { useHubInfo } from "@/lib/hub-info";
 import { updateSession, useSession } from "@/lib/session";
 
 // The frame follows the Obsidian UI analytics-dashboard block: an icon rail,
@@ -48,6 +50,8 @@ type ShellProps = {
 export function Shell({ title, children }: ShellProps) {
   useTheme();
   const session = useSession();
+  // The hub is called by the name of the machine it runs on, once it has said.
+  const hubName = useHubInfo().host || "Hub";
   const navigate = useNavigate();
   const path = useRouterState({ select: (state) => state.location.pathname });
   const [navOpen, setNavOpen] = useState(false);
@@ -56,8 +60,8 @@ export function Shell({ title, children }: ShellProps) {
   const activeIndex = NAV.findIndex((item) => item.to === path);
 
   useEffect(() => {
-    document.title = `${title} · Hub`;
-  }, [title]);
+    document.title = `${title} · ${hubName}`;
+  }, [title, hubName]);
 
   // The block staggers its first entrance until the window has landed.
   useEffect(() => {
@@ -96,14 +100,15 @@ export function Shell({ title, children }: ShellProps) {
             <button
               type="button"
               className="rail-brand press"
-              aria-label="Hub, quota"
+              aria-label={`${hubName}, quota`}
               onClick={() => void navigate({ to: "/" })}
             >
-              <span className="rail-logo">
+              <span className="rail-logo-custom relative overflow-hidden rounded-[5px] shadow-[0_2px_6px_rgb(58_31_154/0.45)]">
+                <HubMark />
                 <span className="rail-logo-shine" />
               </span>
               <span className="rail-label rail-brand-name" aria-hidden="true">
-                Hub
+                {hubName}
               </span>
             </button>
 
@@ -159,7 +164,7 @@ export function Shell({ title, children }: ShellProps) {
               >
                 <PanelIcon side="left" open={navOpen} size={15} />
               </button>
-              <span className="main-bar-title">Hub</span>
+              <span className="main-bar-title">{hubName}</span>
             </header>
             <div className="main-scroll">
               <div key={path} className="page">

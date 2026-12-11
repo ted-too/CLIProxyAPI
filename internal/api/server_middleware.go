@@ -29,6 +29,7 @@ var corsExposedResponseHeaders = []string{
 	"X-CPA-VERSION",
 	"X-CPA-COMMIT",
 	"X-CPA-BUILD-DATE",
+	managementHandlers.HostnameHeader,
 	"X-CPA-SUPPORT-PLUGIN",
 	managementHandlers.ServerIDHeader,
 	"X-CPA-HOME-VERSION",
