@@ -5,6 +5,7 @@ import { useId, useMemo, type CSSProperties, type ReactNode } from "react";
 import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
+import { StatusBar } from "@/components/status-bar";
 import { BrandAvatar, Empty, Pill, providerColor } from "@/components/ui";
 import { ago, compact, maskLabel, parseTime, percent, providerName } from "@/lib/format";
 import { cacheQuery } from "@/lib/queries";
@@ -304,6 +305,7 @@ function CachePage() {
             )}
           </>
         )}
+        <StatusBar />
       </div>
     </Shell>
   );

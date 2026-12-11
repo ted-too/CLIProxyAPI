@@ -1,3 +1,4 @@
+import { noteAnswer, noteUnreachable } from "./hub-info";
 import { getSession, updateSession } from "./session";
 import type { CacheReport, CredentialList, QuotaHistory, QuotaReport } from "./types";
 
@@ -16,14 +17,21 @@ async function request<T>(
   init: RequestInit = {},
   key = getSession().key,
 ): Promise<T> {
-  const response = await fetch(BASE + path, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${key}`,
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...init.headers,
-    },
-  });
+  let response: Response;
+  try {
+    response = await fetch(BASE + path, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${key}`,
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...init.headers,
+      },
+    });
+  } catch (error) {
+    noteUnreachable();
+    throw error;
+  }
+  noteAnswer(response.headers);
   if (!response.ok) {
     let message = `The hub answered ${response.status}.`;
     try {
@@ -83,6 +91,13 @@ export const api = {
   cache: (days: number) =>
     request<CacheReport>(`/observability/cache?days=${days}&limit=100`).then(tidyCache),
   credentials: () => request<CredentialList>("/credentials"),
+  /** Removes an account from the hub. It can be added again by signing in. */
+  removeCredential: (name: string) =>
+    request<unknown>(`/credentials?name=${encodeURIComponent(name)}`, { method: "DELETE" }),
+  /** The keys clients use to reach the hub. */
+  accessKeys: () => request<string[]>("/config/access/api-keys"),
+  setAccessKeys: (keys: string[]) =>
+    request<unknown>("/config/access/api-keys", { method: "PUT", body: JSON.stringify(keys) }),
   /** Sets how big an account's plan is: 5 for a "5x" plan. */
   setSize: (authIndex: string, size: number) =>
     request<unknown>("/routing/quota/size", {

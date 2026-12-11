@@ -1,5 +1,14 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { DatabaseZap, Gauge, LogOut, Moon, Sun, UsersRound, type LucideIcon } from "lucide-react";
+import {
+  DatabaseZap,
+  Gauge,
+  LogOut,
+  Moon,
+  Sun,
+  Settings2,
+  UsersRound,
+  type LucideIcon,
+} from "lucide-react";
 import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "react";
 
 import { PanelIcon } from "@/components/analytics-dashboard/icons";
@@ -9,10 +18,11 @@ import { updateSession, useSession } from "@/lib/session";
 // a rounded window and a title bar. The block's own pages and its details
 // panel are not used; this app's pages are drawn inside with its styles.
 
-const NAV: { to: "/" | "/cache" | "/accounts"; label: string; Icon: LucideIcon }[] = [
+const NAV: { to: "/" | "/cache" | "/accounts" | "/settings"; label: string; Icon: LucideIcon }[] = [
   { to: "/", label: "Quota", Icon: Gauge },
   { to: "/cache", label: "Cache", Icon: DatabaseZap },
   { to: "/accounts", label: "Accounts", Icon: UsersRound },
+  { to: "/settings", label: "Settings", Icon: Settings2 },
 ];
 
 /** Sets the page theme for anything drawn in the block's styles, signed in or not. */

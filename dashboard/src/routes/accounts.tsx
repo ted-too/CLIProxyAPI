@@ -16,7 +16,8 @@ import { LimitsTable, type LimitsRow } from "@/components/limits";
 import { Modal } from "@/components/modal";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
-import { BrandIcon, Empty, Pill, SmallButton, Tip } from "@/components/ui";
+import { StatusBar } from "@/components/status-bar";
+import { BrandIcon, Empty, Pill, SmallButton } from "@/components/ui";
 import { api } from "@/lib/api";
 import { ago, maskLabel, parseTime, providerName } from "@/lib/format";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
@@ -46,7 +47,8 @@ function AccountsPage() {
   const client = useQueryClient();
   const credentials = useQuery(credentialsQuery);
   const quota = useQuery(quotaQuery);
-  const [pausing, setPausing] = useState<string | null>(null);
+  const [managing, setManaging] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const { focus } = Route.useSearch();
   const reload = useCallback(
@@ -63,12 +65,17 @@ function AccountsPage() {
   const setDisabled = useMutation({
     mutationFn: ({ name, disabled }: { name: string; disabled: boolean }) =>
       api.setCredentialDisabled(name, disabled),
-    onSettled: () => {
-      setPausing(null);
-      void reload();
-    },
+    onSettled: reload,
   });
   const clearCooldown = useMutation({ mutationFn: api.clearCooldown, onSettled: reload });
+  const remove = useMutation({
+    mutationFn: (name: string) => api.removeCredential(name),
+    onSuccess: () => {
+      setManaging(null);
+      void reload();
+      void client.invalidateQueries({ queryKey: quotaQuery.queryKey });
+    },
+  });
   const setSize = useMutation({
     mutationFn: ({ authIndex, size }: { authIndex: string; size: number }) =>
       api.setSize(authIndex, size),
@@ -79,6 +86,7 @@ function AccountsPage() {
   const readings = new Map(
     (quota.data?.accounts ?? []).map((account) => [account.auth_index, account]),
   );
+  const managed = files.find((file) => file.auth_index === managing);
   const providers = [...new Set(files.map((file) => file.provider ?? "unknown"))].toSorted();
 
   const rowFor = (credential: Credential): LimitsRow => {
@@ -109,43 +117,16 @@ function AccountsPage() {
       ),
       trail: (
         <>
-          <PlanSize
-            value={reading?.size ?? 1}
-            label={label}
-            disabled={!reading || setSize.isPending}
-            onChange={(size) => setSize.mutate({ authIndex: credential.auth_index, size })}
-          />
           {reading?.action?.url && <SmallButton href={reading.action.url}>Open Google</SmallButton>}
-          {resting && (
-            <SmallButton
-              title="Stops waiting out the limit the provider reported and tries this account again."
-              disabled={clearCooldown.isPending}
-              onClick={() => clearCooldown.mutate(credential.auth_index)}
-            >
-              Retry now
-            </SmallButton>
-          )}
-          {credential.disabled ? (
-            <SmallButton
-              disabled={setDisabled.isPending}
-              onClick={() => setDisabled.mutate({ name: credential.name, disabled: false })}
-            >
-              Resume
-            </SmallButton>
-          ) : pausing === credential.id ? (
-            <>
-              <SmallButton
-                aria-label={`Confirm pausing ${label}`}
-                disabled={setDisabled.isPending}
-                onClick={() => setDisabled.mutate({ name: credential.name, disabled: true })}
-              >
-                Confirm
-              </SmallButton>
-              <SmallButton onClick={() => setPausing(null)}>Cancel</SmallButton>
-            </>
-          ) : (
-            <SmallButton onClick={() => setPausing(credential.id)}>Pause</SmallButton>
-          )}
+          <span className="w-9 text-right text-xs tabular-nums text-ink-subtle">
+            {reading ? `${reading.size ?? 1}×` : ""}
+          </span>
+          <SmallButton
+            aria-label={`Manage ${label}`}
+            onClick={() => setManaging(credential.auth_index)}
+          >
+            Manage
+          </SmallButton>
         </>
       ),
     };
@@ -220,13 +201,42 @@ function AccountsPage() {
             </section>
           );
         })}
-        {pausing !== null && (
-          <p className="mb-4 text-xs text-ink-subtle">
-            A paused account takes no new requests until you resume it. Conversations running on it
-            move to another account.
-          </p>
+        <AddAccount
+          key={signingIn ?? "new"}
+          open={adding || signingIn !== null}
+          preset={signingIn}
+          onClose={() => {
+            setAdding(false);
+            setSigningIn(null);
+          }}
+          onAdded={reload}
+        />
+        {managed && (
+          <ManageAccount
+            credential={managed}
+            label={maskLabel(labelOf(managed), showEmails)}
+            reading={readings.get(managed.auth_index)}
+            busy={
+              setDisabled.isPending ||
+              clearCooldown.isPending ||
+              setSize.isPending ||
+              remove.isPending
+            }
+            error={
+              (setDisabled.error ?? clearCooldown.error ?? setSize.error ?? remove.error)?.message
+            }
+            onClose={() => setManaging(null)}
+            onPause={(disabled) => setDisabled.mutate({ name: managed.name, disabled })}
+            onRetry={() => clearCooldown.mutate(managed.auth_index)}
+            onSize={(size) => setSize.mutate({ authIndex: managed.auth_index, size })}
+            onSignIn={() => {
+              setManaging(null);
+              setSigningIn(managed.provider ?? null);
+            }}
+            onRemove={() => remove.mutate(managed.name)}
+          />
         )}
-        <AddAccount open={adding} onClose={() => setAdding(false)} onAdded={reload} />
+        <StatusBar />
       </div>
     </Shell>
   );
@@ -234,37 +244,142 @@ function AccountsPage() {
 
 const PLAN_SIZES = [1, 5, 10, 20];
 
-/** How big this account's plan is, so accounts of different plans add up in one unit. */
-function PlanSize({
-  value,
-  label,
-  disabled,
-  onChange,
-}: {
-  value: number;
+type ManageAccountProps = {
+  credential: Credential;
   label: string;
-  disabled: boolean;
-  onChange: (size: number) => void;
-}) {
-  const sizes = PLAN_SIZES.includes(value)
+  reading: QuotaAccount | undefined;
+  busy: boolean;
+  error: string | undefined;
+  onClose: () => void;
+  onPause: (disabled: boolean) => void;
+  onRetry: () => void;
+  onSize: (size: number) => void;
+  onSignIn: () => void;
+  onRemove: () => void;
+};
+
+/** Everything you can do to one account: size it, pause it, sign it in again, remove it. */
+function ManageAccount({
+  credential,
+  label,
+  reading,
+  busy,
+  error,
+  onClose,
+  onPause,
+  onRetry,
+  onSize,
+  onSignIn,
+  onRemove,
+}: ManageAccountProps) {
+  const [removing, setRemoving] = useState(false);
+  const resting = (credential.cooldowns ?? []).length > 0 || credential.quota_blocked === true;
+  const size = reading?.size ?? 1;
+  const sizes = PLAN_SIZES.includes(size)
     ? PLAN_SIZES
-    : [...PLAN_SIZES, value].toSorted((a, b) => a - b);
+    : [...PLAN_SIZES, size].toSorted((a, b) => a - b);
+  const line = "flex items-center justify-between gap-4 py-3";
   return (
-    <Tip text="Plan size. A 5x plan counts five times a base plan in the pool.">
-      <select
-        aria-label={`Plan size of ${label}`}
-        value={value}
-        disabled={disabled}
-        onChange={(event) => onChange(Number(event.target.value))}
-        className="h-[35px] cursor-pointer rounded-[10px] border border-line bg-transparent px-2.5 text-[13.5px] font-medium tabular-nums text-ink outline-none hover:border-line-strong focus-visible:ring-2 focus-visible:ring-line-strong disabled:cursor-default disabled:opacity-50"
-      >
-        {sizes.map((size) => (
-          <option key={size} value={size}>
-            {size}×
-          </option>
-        ))}
-      </select>
-    </Tip>
+    <Modal
+      open
+      onClose={onClose}
+      title={label}
+      description={providerName(credential.provider ?? "unknown")}
+    >
+      <div className="divide-y divide-line">
+        <div className={line}>
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-ink">Plan size</div>
+            <div className="text-xs text-ink-subtle">
+              How much a percent of this account counts for.
+            </div>
+          </div>
+          <div role="radiogroup" aria-label="Plan size" className="flex gap-1">
+            {sizes.map((option) => (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={option === size}
+                disabled={busy || !reading}
+                onClick={() => onSize(option)}
+                className={`press h-8 min-w-10 rounded-lg border px-2 text-[13px] font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-line-strong disabled:opacity-50 ${
+                  option === size
+                    ? "border-line-strong bg-fill-strong text-ink"
+                    : "border-transparent text-ink-muted hover:bg-fill"
+                }`}
+              >
+                {option}×
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className={line}>
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-ink">
+              {credential.disabled ? "Paused" : "Taking conversations"}
+            </div>
+            <div className="text-xs text-ink-subtle">
+              {credential.disabled
+                ? "It takes nothing new until you resume it."
+                : "Pausing moves its running conversations to another account."}
+            </div>
+          </div>
+          <SmallButton disabled={busy} onClick={() => onPause(!credential.disabled)}>
+            {credential.disabled ? "Resume" : "Pause"}
+          </SmallButton>
+        </div>
+        {resting && (
+          <div className={line}>
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-ink">Resting</div>
+              <div className="text-xs text-ink-subtle">
+                {credential.status_message || "Waiting out a limit the provider reported."}
+              </div>
+            </div>
+            <SmallButton disabled={busy} onClick={onRetry}>
+              Retry now
+            </SmallButton>
+          </div>
+        )}
+        <div className={line}>
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-ink">Sign in again</div>
+            <div className="text-xs text-ink-subtle">
+              Renews this account's access if the provider has dropped it.
+            </div>
+          </div>
+          <SmallButton disabled={busy} onClick={onSignIn}>
+            Sign in
+          </SmallButton>
+        </div>
+        <div className={line}>
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-ink">Remove</div>
+            <div className="text-xs text-ink-subtle">
+              {removing
+                ? "It stops being used at once. You can add it back by signing in."
+                : "Takes this account out of the hub."}
+            </div>
+          </div>
+          {removing ? (
+            <span className="flex gap-2">
+              <SmallButton onClick={() => setRemoving(false)}>Keep</SmallButton>
+              <SmallButton className="text-critical!" disabled={busy} onClick={onRemove}>
+                Remove
+              </SmallButton>
+            </span>
+          ) : (
+            <SmallButton onClick={() => setRemoving(true)}>Remove…</SmallButton>
+          )}
+        </div>
+      </div>
+      {error && (
+        <p role="alert" className="mt-3 text-[13px] text-critical">
+          {error}
+        </p>
+      )}
+    </Modal>
   );
 }
 
@@ -342,16 +457,28 @@ function State({
 /** Signs a new account in: pick the provider, approve access on its page, paste back the address it lands on. */
 function AddAccount({
   open,
+  preset,
   onClose,
   onAdded,
 }: {
   open: boolean;
+  /** A provider to go straight to, when signing an existing account in again. */
+  preset?: string | null;
   onClose: () => void;
   onAdded: () => void;
 }) {
-  const [provider, setProvider] = useState<string | null>(null);
+  const [provider, setProvider] = useState<string | null>(preset ?? null);
+  // Asking again gets a fresh sign-in page.
+  const [attempt, setAttempt] = useState(0);
   const [redirect, setRedirect] = useState("");
-  const start = useMutation({ mutationFn: api.startSignIn });
+  const start = useQuery({
+    queryKey: ["sign-in-start", provider, attempt],
+    queryFn: () => api.startSignIn(provider ?? ""),
+    enabled: open && provider !== null,
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  });
   const finish = useMutation({
     mutationFn: ({ provider, url }: { provider: string; url: string }) =>
       api.finishSignIn(provider, url),
@@ -366,7 +493,7 @@ function AddAccount({
   const signedIn =
     Boolean(state) &&
     status.data?.status === "ok" &&
-    (finish.isSuccess || status.dataUpdatedAt > start.submittedAt);
+    (finish.isSuccess || status.dataUpdatedAt > start.dataUpdatedAt);
 
   useEffect(() => {
     if (signedIn) onAdded();
@@ -375,17 +502,14 @@ function AddAccount({
   const reset = () => {
     setProvider(null);
     setRedirect("");
-    start.reset();
+    setAttempt((value) => value + 1);
     finish.reset();
   };
   const close = () => {
     reset();
     onClose();
   };
-  const choose = (name: string) => {
-    setProvider(name);
-    start.mutate(name);
-  };
+  const choose = (name: string) => setProvider(name);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (provider && redirect.trim()) finish.mutate({ provider, url: redirect.trim() });

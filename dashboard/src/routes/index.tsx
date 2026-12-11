@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/page-header";
 import { ProviderTabs } from "@/components/provider-tabs";
 import { ProviderSection, type QuotaView } from "@/components/quota/provider-section";
 import { Shell } from "@/components/shell";
+import { StatusBar } from "@/components/status-bar";
 import { Empty, Tip } from "@/components/ui";
 import { ago, formatDate, parseTime } from "@/lib/format";
 import { historyByAccount, providersOf } from "@/lib/pool";
@@ -291,6 +292,7 @@ function QuotaPage() {
             </p>
           </details>
         )}
+        <StatusBar />
       </div>
     </Shell>
   );

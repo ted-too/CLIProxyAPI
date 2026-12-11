@@ -108,10 +108,13 @@ export function Tip({
   text,
   children,
   className,
+  tabStop = true,
 }: {
   text: string;
   children: ReactNode;
   className?: string;
+  /** False when what is inside can take focus itself, such as a link. */
+  tabStop?: boolean;
 }) {
   const trigger = useRef<HTMLSpanElement>(null);
   const [box, setBox] = useState<DOMRect | null>(null);
@@ -123,7 +126,7 @@ export function Tip({
     <>
       <span
         ref={trigger}
-        tabIndex={0}
+        tabIndex={tabStop ? 0 : undefined}
         aria-describedby={box ? id : undefined}
         className={cn(
           "inline-flex outline-none focus-visible:ring-2 focus-visible:ring-line-strong",
