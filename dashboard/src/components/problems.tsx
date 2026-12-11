@@ -2,12 +2,12 @@ import {
   ArrowRightLeft,
   CircleSlash,
   FileWarning,
+  Flame,
   Hourglass,
   KeyRound,
   Scissors,
   ServerCrash,
   Unplug,
-  Users,
   type LucideIcon,
 } from "lucide-react";
 
@@ -17,7 +17,7 @@ type KindMeta = {
   /** The same in a sentence: "3 rate limited". */
   plural: string;
   Icon: LucideIcon;
-  tone: "warning" | "critical" | "neutral";
+  tone: "warning" | "critical" | "neutral" | "info";
   /** What it means, for a tip. */
   what: string;
 };
@@ -40,7 +40,7 @@ const KINDS: Record<string, KindMeta> = {
   overloaded: {
     label: "Overloaded",
     plural: "overloaded",
-    Icon: Users,
+    Icon: Flame,
     tone: "warning",
     what: "The provider had no capacity.",
   },
@@ -76,7 +76,7 @@ const KINDS: Record<string, KindMeta> = {
     label: "Moved",
     plural: "moved",
     Icon: ArrowRightLeft,
-    tone: "neutral",
+    tone: "info",
     what: "The conversation changed account, so its next prompt was sent uncached.",
   },
 };

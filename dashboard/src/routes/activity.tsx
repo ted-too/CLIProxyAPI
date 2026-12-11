@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
-import { ArrowRight, Check, Info, Route as RouteIcon } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, Check, Info, Moon, ShieldCheck } from "lucide-react";
 import { useId, useMemo, useState, type CSSProperties } from "react";
 
 import { Segmented } from "@/components/analytics-dashboard/ui";
@@ -36,8 +36,19 @@ const FIRST_PROBLEMS = 30;
 const TILE = {
   warning: "bg-warning/15 text-warning",
   critical: "bg-critical/15 text-critical",
+  info: "bg-(--series-1)/15 text-(--series-1)",
   neutral: "bg-fill text-ink-muted",
 };
+
+/** Why a conversation cannot be moved, when it cannot; empty when it can. */
+function fixedWhy(conversation: LiveConversation, next: string | undefined): string {
+  // The router will not fail over an Antigravity conversation that has changed account once.
+  if (conversation.provider === "antigravity")
+    return "Antigravity conversations stay on their account.";
+  const current = conversation.bound_auth_index || conversation.auth_index;
+  if (next !== undefined && next === current) return "Already on the account first in line.";
+  return "";
+}
 
 function ActivityPage() {
   const { showEmails } = useSession();
@@ -66,6 +77,8 @@ function ActivityPage() {
   }, [credentials.data, quota.data]);
   const name = (authIndex: string) =>
     authIndex ? maskLabel(labels.get(authIndex) ?? authIndex.slice(0, 8), showEmails) : "Unknown";
+  const nextFor = (conversation: LiveConversation) =>
+    nextInLine(quota.data, conversation.provider, conversation.model)?.auth_index;
 
   const conversations = activity.data?.conversations ?? [];
   const problems = activity.data?.problems ?? [];
@@ -77,9 +90,10 @@ function ActivityPage() {
     show === "all"
       ? problems
       : show === "moves"
-        ? problems.filter((p) => p.kind === "moved")
+        ? problems.filter((problem) => problem.kind === "moved")
         : failures;
   const open = failures.reduce((sum, problem) => sum + unrecovered(problem), 0);
+  const quiet = conversations.length === 0 && problems.length === 0;
 
   return (
     <Shell title="Activity">
@@ -87,9 +101,11 @@ function ActivityPage() {
         <PageHeader
           title="Activity"
           sub={
-            activity.data
-              ? `${active} active · ${conversations.length} in the last hour · ${open} failed today`
-              : "What is running and what went wrong"
+            !activity.data
+              ? "What is running and what went wrong"
+              : quiet
+                ? "Quiet for the last hour"
+                : `${active} active · ${conversations.length} in the last hour · ${open} failed today`
           }
         />
 
@@ -106,59 +122,62 @@ function ActivityPage() {
             >
               <h2
                 id={`${id}-live`}
-                className="mb-3 flex items-baseline gap-2.5 text-[15px] font-semibold text-ink"
+                className="flex items-baseline gap-2.5 text-[15px] font-semibold text-ink"
               >
                 Conversations
                 <span className="text-[13px] font-normal text-ink-subtle">last hour</span>
               </h2>
               {conversations.length === 0 ? (
-                <p className="py-6 text-center text-[13px] text-ink-subtle">
-                  Nothing has run in the last hour.
+                <p className="mt-3 flex items-center gap-2.5 text-[13px] text-ink-muted">
+                  <Moon aria-hidden size={15} className="text-ink-subtle" />
+                  Nothing ran.
                 </p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] border-collapse text-[13px]">
-                    <thead>
-                      <tr className="border-b border-line text-left text-xs text-ink-subtle">
-                        <th scope="col" className="py-2 pr-4 font-normal">
-                          Model
-                        </th>
-                        <th scope="col" className="py-2 pr-4 font-normal">
-                          Account
-                        </th>
-                        <th scope="col" className="w-24 py-2 pr-4 font-normal">
-                          Last
-                        </th>
-                        <th scope="col" className="w-24 py-2 pr-4 text-right font-normal">
-                          Requests
-                        </th>
-                        <th scope="col" className="w-24 py-2 pr-4 text-right font-normal">
-                          Tokens in
-                        </th>
-                        <th scope="col" className="w-24 py-2 pr-4 text-right font-normal">
-                          From cache
-                        </th>
-                        <th scope="col" className="w-12 py-2">
-                          <span className="sr-only">Move</span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {conversations.map((conversation) => (
-                        <ConversationRow
-                          key={conversation.session_id}
-                          conversation={conversation}
-                          now={now}
-                          name={name}
-                          onMove={() => {
-                            release.reset();
-                            setMoving(conversation);
-                          }}
-                        />
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <table className="mt-3 w-full border-collapse text-[13px]">
+                  <thead>
+                    <tr className="border-b border-line text-left text-xs text-ink-subtle">
+                      <th scope="col" className="py-2 pr-4 font-normal">
+                        Conversation
+                      </th>
+                      <th scope="col" className="w-20 py-2 pr-4 font-normal">
+                        Last
+                      </th>
+                      <th
+                        scope="col"
+                        className="w-24 py-2 pr-4 text-right font-normal max-md:hidden"
+                      >
+                        Requests
+                      </th>
+                      <th
+                        scope="col"
+                        className="w-24 py-2 pr-4 text-right font-normal max-md:hidden"
+                      >
+                        Tokens in
+                      </th>
+                      <th scope="col" className="w-24 py-2 pr-4 text-right font-normal">
+                        From cache
+                      </th>
+                      <th scope="col" className="w-10 py-2">
+                        <span className="sr-only">Move</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {conversations.map((conversation) => (
+                      <ConversationRow
+                        key={conversation.session_id}
+                        conversation={conversation}
+                        now={now}
+                        name={name}
+                        fixed={fixedWhy(conversation, nextFor(conversation))}
+                        onMove={() => {
+                          release.reset();
+                          setMoving(conversation);
+                        }}
+                      />
+                    ))}
+                  </tbody>
+                </table>
               )}
             </section>
 
@@ -167,7 +186,7 @@ function ActivityPage() {
               style={{ "--i": 3 } as CSSProperties}
               aria-labelledby={`${id}-problems`}
             >
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-h-[34px] flex-wrap items-center justify-between gap-3">
                 <h2
                   id={`${id}-problems`}
                   className="flex items-baseline gap-2.5 text-[15px] font-semibold text-ink"
@@ -175,24 +194,30 @@ function ActivityPage() {
                   Problems
                   <span className="text-[13px] font-normal text-ink-subtle">last 24h</span>
                 </h2>
-                <Segmented
-                  label="Which problems to list"
-                  value={show}
-                  onChange={(value) => void navigate({ search: { show: value }, replace: true })}
-                  options={[
-                    { id: "all", label: "All" },
-                    { id: "failures", label: "Failures" },
-                    { id: "moves", label: "Moves" },
-                  ]}
-                />
+                {problems.length > 0 && (
+                  <Segmented
+                    label="Which problems to list"
+                    value={show}
+                    onChange={(value) => void navigate({ search: { show: value }, replace: true })}
+                    options={[
+                      { id: "all", label: "All" },
+                      { id: "failures", label: "Failures" },
+                      { id: "moves", label: "Moves" },
+                    ]}
+                  />
+                )}
               </div>
               {listed.length === 0 ? (
-                <p className="flex items-center justify-center gap-2 py-6 text-[13px] text-ink-subtle">
-                  <Check aria-hidden size={15} className="text-good" />
-                  {show === "moves" ? "No conversation changed account." : "Nothing went wrong."}
+                <p className="mt-2 flex items-center gap-2.5 text-[13px] text-ink-muted">
+                  <ShieldCheck aria-hidden size={15} className="text-good" />
+                  {show === "moves" && problems.length > 0
+                    ? "No conversation changed account."
+                    : show === "failures" && problems.length > 0
+                      ? "No request failed."
+                      : "All clear."}
                 </p>
               ) : (
-                <ul className="divide-y divide-line">
+                <ul className="mt-1 divide-y divide-line">
                   {(all ? listed : listed.slice(0, FIRST_PROBLEMS)).map((problem) => (
                     <ProblemRow
                       key={`${problem.at}-${problem.kind}-${problem.auth_index}-${problem.session_id ?? ""}-${problem.model ?? ""}-${problem.status ?? 0}`}
@@ -218,7 +243,7 @@ function ActivityPage() {
       {moving && (
         <MoveDialog
           conversation={moving}
-          next={nextInLine(quota.data, moving.provider, moving.model)?.auth_index}
+          next={nextFor(moving)}
           name={name}
           busy={release.isPending}
           error={release.error?.message}
@@ -234,11 +259,14 @@ function ConversationRow({
   conversation,
   now,
   name,
+  fixed,
   onMove,
 }: {
   conversation: LiveConversation;
   now: number;
   name: (authIndex: string) => string;
+  /** Why it cannot be moved; empty when it can. */
+  fixed: string;
   onMove: () => void;
 }) {
   const last = parseTime(conversation.last_at);
@@ -250,73 +278,77 @@ function ConversationRow({
   return (
     <tr className="border-b border-line last:border-b-0">
       <td className="py-3 pr-4">
-        <span className="flex items-center gap-2.5">
-          <BrandIcon provider={conversation.provider} size={16} />
-          <span className="min-w-0">
-            <span className="truncate font-medium text-ink">{conversation.model || "Unknown"}</span>
-            <span className="ml-2 font-mono text-[11px] text-ink-subtle">
-              {conversation.session_id.slice(0, 8)}
-            </span>
-          </span>
-        </span>
-      </td>
-      <td className="py-3 pr-4">
-        <span className="flex items-center gap-2 text-ink">
-          {name(conversation.auth_index)}
-          {elsewhere && (
-            <Tip text="Its next request goes to this account.">
-              <span className="inline-flex items-center gap-1 text-ink-muted">
-                <ArrowRight aria-hidden size={13} />
-                {name(conversation.bound_auth_index ?? "")}
+        <div className="flex items-center gap-3">
+          <BrandIcon provider={conversation.provider} size={18} />
+          <div className="min-w-0">
+            <p className="flex items-center gap-2">
+              <span className="truncate font-medium text-ink">
+                {conversation.model || "Unknown"}
               </span>
-            </Tip>
-          )}
-          {!conversation.bound && (
-            <Pill
-              tone="neutral"
-              tip="Not held to an account: its next request goes to whichever is next in line."
-            >
-              Free
-            </Pill>
-          )}
-          {conversation.moves > 0 && (
-            <Pill
-              tone="neutral"
-              tip="Times it has changed account. Each one sends the prompt again uncached."
-            >
-              {conversation.moves}× moved
-            </Pill>
-          )}
-        </span>
+              {!conversation.bound && (
+                <Pill
+                  tone="neutral"
+                  tip="Not held to an account: its next request goes to whichever is first in line."
+                >
+                  Free
+                </Pill>
+              )}
+              {conversation.moves > 0 && (
+                <Pill
+                  tone="neutral"
+                  icon={<ArrowLeftRight aria-hidden size={11} />}
+                  tip="Times it has changed account. Each one sends its prompt again uncached."
+                >
+                  {conversation.moves}
+                </Pill>
+              )}
+            </p>
+            <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-subtle">
+              <span className="truncate">{name(conversation.auth_index)}</span>
+              {elsewhere && (
+                <Tip
+                  text="Its next request goes to this account."
+                  className="shrink-0 items-center gap-1.5"
+                >
+                  <ArrowRight aria-hidden size={12} />
+                  {name(conversation.bound_auth_index ?? "")}
+                </Tip>
+              )}
+              <span aria-hidden>·</span>
+              <span className="font-mono text-[11px]">{conversation.session_id.slice(0, 8)}</span>
+            </p>
+          </div>
+        </div>
       </td>
       <td className="py-3 pr-4">
         <span className="flex items-center gap-2 tabular-nums text-ink-muted">
           <span
             aria-hidden
-            className={`size-1.5 rounded-full ${isActive ? "bg-good" : "bg-line-strong"}`}
+            className={`size-1.5 shrink-0 rounded-full ${isActive ? "bg-good" : "bg-line-strong"}`}
           />
           {last === null ? "–" : ago(last, now)}
           <span className="sr-only">{isActive ? "active" : "idle"}</span>
         </span>
       </td>
-      <td className="py-3 pr-4 text-right tabular-nums text-ink">
+      <td className="py-3 pr-4 text-right tabular-nums text-ink max-md:hidden">
         {conversation.total.requests.toLocaleString()}
       </td>
-      <td className="py-3 pr-4 text-right tabular-nums text-ink-muted">
+      <td className="py-3 pr-4 text-right tabular-nums text-ink-muted max-md:hidden">
         {compact(conversation.total.input_tokens)}
       </td>
       <td className="py-3 pr-4 text-right tabular-nums text-ink-muted">
         {percent(conversation.total.hit_rate * 100, 0)}
       </td>
       <td className="py-3 text-right">
-        <Tip text="Move: route its next request afresh." tabStop={false}>
+        <Tip text={fixed || "Move: route its next request afresh."} tabStop={false}>
           <button
             type="button"
-            className="icon-btn press"
+            className="icon-btn press text-ink-muted disabled:pointer-events-none disabled:opacity-35"
             aria-label={`Move the ${conversation.model} conversation`}
+            disabled={fixed !== ""}
             onClick={onMove}
           >
-            <RouteIcon aria-hidden size={15} />
+            <ArrowLeftRight aria-hidden size={15} />
           </button>
         </Tip>
       </td>
@@ -359,21 +391,30 @@ function ProblemRow({
             </Tip>
           )}
         </p>
-        <p className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-xs text-ink-subtle">
-          <BrandIcon provider={problem.provider} size={12} />
+        <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-subtle">
+          <BrandIcon provider={problem.provider} size={12} className="shrink-0" />
           {moved && problem.from_auth_index && (
             <>
-              {name(problem.from_auth_index)}
-              <ArrowRight aria-hidden size={12} />
+              <span className="truncate">{name(problem.from_auth_index)}</span>
+              <ArrowRight aria-hidden size={12} className="shrink-0" />
             </>
           )}
-          {name(problem.auth_index)}
-          {problem.model && ` · ${problem.model}`}
-          {!moved && problem.status ? ` · ${problem.status}` : ""}
+          <span className="truncate">{name(problem.auth_index)}</span>
+          {problem.model && (
+            <span className="truncate max-sm:hidden">
+              <span aria-hidden>· </span>
+              {problem.model}
+            </span>
+          )}
+          {!moved && problem.status ? <span className="shrink-0">· {problem.status}</span> : null}
         </p>
       </div>
       {moved && cause && (
-        <Pill tone="warning" tip={`It left after this on the account it was on. ${cause.what}`}>
+        <Pill
+          tone="neutral"
+          icon={<cause.Icon aria-hidden size={11} />}
+          tip={`Why it left the account it was on. ${cause.what}`}
+        >
           {cause.label}
         </Pill>
       )}
@@ -383,11 +424,11 @@ function ProblemRow({
           icon={<Check aria-hidden size={11} />}
           tip={
             back === problem.count
-              ? "Every one of these was retried and went through."
-              : `${back} of ${problem.count} were retried and went through.`
+              ? "Each of these was tried again and went through."
+              : `${back} of ${problem.count} were tried again and went through.`
           }
         >
-          {back === problem.count ? "Recovered" : `${back}/${problem.count}`}
+          {back === problem.count ? "Recovered" : `${back} of ${problem.count}`}
         </Pill>
       )}
       <span className="w-10 shrink-0 text-right text-xs tabular-nums text-ink-subtle">
@@ -407,7 +448,7 @@ function MoveDialog({
   onMove,
 }: {
   conversation: LiveConversation;
-  /** The account it would go to, when the hub's order says. */
+  /** The account first in line for it, when the hub's order says. */
   next: string | undefined;
   name: (authIndex: string) => string;
   busy: boolean;
@@ -416,24 +457,19 @@ function MoveDialog({
   onMove: () => void;
 }) {
   const current = conversation.bound_auth_index || conversation.auth_index;
-  const stays = next !== undefined && next === current;
   const prompt =
-    conversation.total.requests > 0
+    conversation.prompt_tokens ||
+    (conversation.total.requests > 0
       ? conversation.total.input_tokens / conversation.total.requests
-      : 0;
-  const cost = prompt > 0 ? `, about ${compact(prompt)} tokens` : "";
+      : 0);
+  // The hub's order is a forecast: ties and accounts that rest can send it elsewhere.
+  const where = next ? `From ${name(current)}, likely to ${name(next)}.` : `Off ${name(current)}.`;
   return (
     <Modal
       open
       onClose={onClose}
-      title={stays ? "Already on the next account" : "Move this conversation?"}
-      description={
-        stays
-          ? `${name(current)} is first in line for ${conversation.model}, so it would stay there.`
-          : next
-            ? `Its next request goes to ${name(next)} and sends its prompt again uncached${cost}.`
-            : `Its next request is routed afresh and sends its prompt again uncached${cost}.`
-      }
+      title={`Move ${conversation.model || "this conversation"}?`}
+      description={`${where} Its next prompt${prompt > 0 ? `, about ${compact(prompt)} tokens,` : ""} is sent again uncached.`}
     >
       {error && (
         <p role="alert" className="mb-3 text-[13px] text-critical">
@@ -442,13 +478,11 @@ function MoveDialog({
       )}
       <div className="flex justify-end gap-2">
         <button type="button" className="btn press" onClick={onClose}>
-          {stays ? "Close" : "Keep"}
+          Keep
         </button>
-        {!stays && (
-          <button type="button" className="btn btn-primary press" disabled={busy} onClick={onMove}>
-            {busy ? "Moving…" : "Move"}
-          </button>
-        )}
+        <button type="button" className="btn btn-primary press" disabled={busy} onClick={onMove}>
+          {busy ? "Moving…" : "Move"}
+        </button>
       </div>
     </Modal>
   );

@@ -114,14 +114,14 @@ export function StatusBar() {
   }
 
   // Tries that keep failing right now and have not been seen to go through.
-  for (const [kind, count] of failingNow(activity.data?.problems ?? [], now)) {
+  for (const [kind, count] of failingNow(activity.data?.failing)) {
     add(
       {
         key: "failing",
         tone: "critical",
         Icon: Zap,
         label: "Failing",
-        what: "Requests failed in the last 10 minutes and did not go through on a retry",
+        what: "Not recovered in the last 10 min",
         activity: true,
       },
       `${count} ${problemKind(kind).plural}`,

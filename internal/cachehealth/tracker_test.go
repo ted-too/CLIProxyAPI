@@ -247,7 +247,8 @@ func TestLiveConversationsAndRelease(t *testing.T) {
 	if len(live) != 2 || live[0].SessionID != "s2" || live[1].SessionID != "s1" {
 		t.Fatalf("live %+v", live)
 	}
-	if live[1].AuthIndex != "idx-b" || live[1].Model != "claude-haiku-5-5" || live[1].Total.Requests != 2 {
+	// One request each: the later model stands for the conversation.
+	if live[1].AuthIndex != "idx-b" || live[1].Model != "claude-haiku-5-5" || live[1].Total.Requests != 2 || live[1].PromptTokens != 20100 {
 		t.Fatalf("latest request of s1 %+v", live[1])
 	}
 
@@ -256,14 +257,37 @@ func TestLiveConversationsAndRelease(t *testing.T) {
 	if authID, ok := tracker.LastCredential("s2", now); !ok || authID != "a" {
 		t.Fatalf("last credential %q %v", authID, ok)
 	}
-	if !tracker.Release("s2") || tracker.Release("nobody") {
-		t.Fatal("release must know s2 and not know a stranger")
+	tracker.now = func() time.Time { return now }
+	if provider, known := tracker.Release("s2"); !known || provider != "claude" {
+		t.Fatalf("release of s2: %q %v", provider, known)
+	}
+	if _, known := tracker.Release("nobody"); known {
+		t.Fatal("release must not know a stranger")
 	}
 	if _, ok := tracker.LastCredential("s2", now); ok {
 		t.Fatal("a released conversation must not be held to its last credential")
 	}
-	feedAll(tracker, claudeTurn("s2", "b", "claude-opus-5-5", now, 100, 0, 20000))
-	if authID, ok := tracker.LastCredential("s2", now.Add(time.Minute)); !ok || authID != "b" {
+	// A request that was already running when it was released, and a side
+	// call on another model that began before, finish afterwards. Neither
+	// may send the conversation back.
+	feedAll(tracker,
+		claudeTurn("s2", "a", "claude-opus-5-5", now.Add(-time.Second), 100, 20000, 0),
+		claudeTurn("s2", "a", "claude-haiku-5-5", now.Add(-2*time.Second), 100, 0, 0),
+	)
+	if authID, ok := tracker.LastCredential("s2", now.Add(time.Second)); ok {
+		t.Fatalf("a request from before the release sent it back to %q", authID)
+	}
+	feedAll(tracker, claudeTurn("s2", "b", "claude-opus-5-5", now.Add(time.Minute), 100, 0, 20000))
+	if authID, ok := tracker.LastCredential("s2", now.Add(2*time.Minute)); !ok || authID != "b" {
 		t.Fatalf("after its next request: %q %v", authID, ok)
+	}
+
+	// The model with the most requests stands for a conversation, not a
+	// side call that happened to come last.
+	feedAll(tracker, claudeTurn("s2", "c", "claude-haiku-5-5", now.Add(3*time.Minute), 50, 0, 0))
+	for _, conv := range tracker.Live(now.Add(4*time.Minute), 30*time.Minute) {
+		if conv.SessionID == "s2" && (conv.Model != "claude-opus-5-5" || conv.AuthIndex != "idx-b") {
+			t.Fatalf("main model of s2 %+v", conv)
+		}
 	}
 }

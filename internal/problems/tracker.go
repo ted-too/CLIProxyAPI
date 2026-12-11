@@ -7,6 +7,7 @@ package problems
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,9 @@ const (
 	recoverWindow = 15 * time.Minute
 	// maxMessage is how much of a provider's error text is kept.
 	maxMessage = 240
+	// maxTries caps the failed tries remembered for recovery and for saying
+	// what is failing now.
+	maxTries = 1000
 	// maxServed caps the conversations remembered for spotting moves.
 	maxServed = 2000
 	// servedTTL is how long a conversation's last credential is remembered.
@@ -58,6 +62,8 @@ const (
 
 // Event is one line of the list.
 type Event struct {
+	// ID names the line for as long as the process runs.
+	ID uint64 `json:"id"`
 	// At is when it first happened and LastAt when it last did.
 	At     time.Time `json:"at"`
 	LastAt time.Time `json:"last_at"`
@@ -83,10 +89,20 @@ type Event struct {
 	// Cause is, for a move, the kind of failure that came before it on the
 	// credential it left; empty when none was seen.
 	Cause string `json:"cause,omitempty"`
+}
 
-	// traces are the inbound requests whose tries are counted here and have
-	// not been seen to succeed. They are not kept across a restart.
-	traces []string
+// try is one failed try, remembered for recoverWindow: long enough to see
+// whether its request went through after all, and to say what is failing
+// now. Tries are not kept across a restart.
+type try struct {
+	at   time.Time
+	kind string
+	// trace is the inbound request it belonged to; scope is its conversation
+	// and model. A later success of either means it recovered.
+	trace, scope string
+	// line is the Event it is counted on.
+	line      uint64
+	recovered bool
 }
 
 type served struct {
@@ -98,6 +114,8 @@ type served struct {
 type Tracker struct {
 	mu     sync.Mutex
 	events []Event
+	tries  []try
+	nextID uint64
 	// served is the credential that last answered each conversation, per model.
 	served map[string]served
 	// seq counts changes to events and flushed is its value at the last
@@ -140,14 +158,17 @@ func kindOf(fail usage.Failure) string {
 }
 
 // messageOf returns the provider's own explanation from an error body,
-// shortened to maxMessage.
+// shortened to maxMessage. An error can also be the proxy's own, made from a
+// failed network call, so anything that looks like a secret or an address
+// with a query is cut out before it is kept.
 func messageOf(body string) string {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return ""
 	}
 	text := body
-	if strings.HasPrefix(body, "{") {
+	switch {
+	case strings.HasPrefix(body, "{"):
 		doc := ojson.NewDocString(body)
 		for _, path := range []string{"error.message", "message", "error.status", "error"} {
 			if found := strings.TrimSpace(doc.Get(path).String()); found != "" && !strings.HasPrefix(found, "{") {
@@ -155,8 +176,15 @@ func messageOf(body string) string {
 				break
 			}
 		}
+	case strings.HasPrefix(body, "<"):
+		// A gateway's error page says nothing its status does not.
+		return ""
 	}
-	text = strings.Join(strings.Fields(text), " ")
+	fields := strings.Fields(text)
+	for i, field := range fields {
+		fields[i] = redact(field, i > 0 && strings.EqualFold(strings.Trim(fields[i-1], `:"'`), "bearer"))
+	}
+	text = strings.Join(fields, " ")
 	if len(text) > maxMessage {
 		cut := maxMessage
 		for cut > 0 && !utf8.RuneStart(text[cut]) {
@@ -167,53 +195,99 @@ func messageOf(body string) string {
 	return text
 }
 
+// redact returns one word of a message with anything secret-looking cut:
+// the query of an address, a token after "Bearer", a key by its prefix, an
+// email's name, and any long unbroken run of key-like characters.
+func redact(word string, afterBearer bool) string {
+	const hidden = "[hidden]"
+	if afterBearer {
+		return hidden
+	}
+	if at := strings.Index(word, "://"); at >= 0 {
+		if query := strings.IndexAny(word[at:], "?#"); query >= 0 {
+			word = word[:at+query] + "?…"
+		}
+		return word
+	}
+	bare := strings.Trim(word, `"'.,;:()[]{}<>`)
+	for _, prefix := range []string{"sk-", "ya29.", "eyJ", "AIza", "ghp_", "Bearer="} {
+		if strings.HasPrefix(bare, prefix) {
+			return hidden
+		}
+	}
+	if at := strings.Index(bare, "@"); at > 0 && strings.Contains(bare[at:], ".") {
+		return "…" + bare[at:]
+	}
+	if len(bare) >= 32 {
+		keyLike := true
+		for _, r := range bare {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '+' || r == '/' || r == '=' || r == '.') {
+				keyLike = false
+				break
+			}
+		}
+		if keyLike {
+			return hidden
+		}
+	}
+	return word
+}
+
 // HandleUsage implements usage.Plugin.
 func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	if t == nil {
 		return
 	}
-	at := t.now()
-	if !record.RequestedAt.IsZero() {
-		at = record.RequestedAt.Add(record.Latency)
+	began := record.RequestedAt
+	if began.IsZero() {
+		began = t.now()
 	}
+	at := began.Add(record.Latency)
 	session := strings.TrimSpace(record.SessionID)
 	model := strings.TrimSpace(record.Model)
 	trace := strings.TrimSpace(record.TraceID)
+	scope := ""
+	if session != "" {
+		scope = session + "|" + model
+	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.pruneTriesLocked(at)
 	if record.Failed {
-		t.failedLocked(Event{
-			At: at, LastAt: at, Kind: kindOf(record.Fail), Count: 1,
+		kind := kindOf(record.Fail)
+		line := t.failedLocked(Event{
+			At: at, LastAt: at, Kind: kind, Count: 1,
 			Provider: record.Provider, Model: model, AuthIndex: record.AuthIndex, SessionID: session,
 			Status: record.Fail.StatusCode, Message: messageOf(record.Fail.Body),
-		}, trace)
+		})
+		t.tries = append(t.tries, try{at: at, kind: kind, trace: trace, scope: scope, line: line})
 		return
 	}
-	if trace != "" {
-		t.recoveredLocked(trace, at)
-	}
-	if session == "" || record.AuthIndex == "" {
+	t.recoveredLocked(trace, scope, began)
+	if scope == "" || record.AuthIndex == "" {
 		return
 	}
-	key := session + "|" + model
-	previous, known := t.served[key]
+	previous, known := t.served[scope]
 	if known && previous.authIndex != record.AuthIndex && at.Sub(previous.at) <= servedTTL {
 		moved := Event{
 			At: at, LastAt: at, Kind: KindMoved, Count: 1,
 			Provider: record.Provider, Model: model, AuthIndex: record.AuthIndex,
 			FromAuthIndex: previous.authIndex, SessionID: session,
 		}
-		// The failure that pushed it off, if one was seen on the credential it left.
-		for i := len(t.events) - 1; i >= 0; i-- {
-			e := t.events[i]
-			if at.Sub(e.LastAt) > recoverWindow {
-				break
+		// The latest failure seen on the credential it left, if there was one.
+		var cause *Event
+		for i := range t.events {
+			e := &t.events[i]
+			if e.Kind == KindMoved || e.SessionID != session || e.AuthIndex != previous.authIndex || at.Sub(e.LastAt) > recoverWindow {
+				continue
 			}
-			if e.Kind != KindMoved && e.SessionID == session && e.AuthIndex == previous.authIndex {
-				moved.Cause, moved.Status, moved.Message = e.Kind, e.Status, e.Message
-				break
+			if cause == nil || e.LastAt.After(cause.LastAt) {
+				cause = e
 			}
+		}
+		if cause != nil {
+			moved.Cause, moved.Status, moved.Message = cause.Kind, cause.Status, cause.Message
 		}
 		t.appendLocked(moved)
 	}
@@ -228,59 +302,104 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 			t.served = make(map[string]served)
 		}
 	}
-	t.served[key] = served{authIndex: record.AuthIndex, at: at}
+	t.served[scope] = served{authIndex: record.AuthIndex, at: at}
 }
 
-// failedLocked adds a failed try, to the line it repeats when there is one.
-func (t *Tracker) failedLocked(event Event, trace string) {
-	for i := len(t.events) - 1; i >= 0; i-- {
+// failedLocked counts a failed try, on the line it repeats when there is
+// one, and returns that line's ID. Lines are not in order of when they last
+// happened, because a repeat moves a line's time without moving the line, so
+// every line is looked at.
+func (t *Tracker) failedLocked(event Event) uint64 {
+	var join *Event
+	for i := range t.events {
 		e := &t.events[i]
-		if event.At.Sub(e.LastAt) > joinWindow {
-			break
+		if event.At.Sub(e.LastAt) > joinWindow || e.Kind != event.Kind || e.AuthIndex != event.AuthIndex ||
+			e.Model != event.Model || e.Status != event.Status || e.Message != event.Message || e.SessionID != event.SessionID {
+			continue
 		}
-		if e.Kind == event.Kind && e.AuthIndex == event.AuthIndex && e.Model == event.Model &&
-			e.Status == event.Status && e.Message == event.Message && e.SessionID == event.SessionID {
-			e.Count++
-			e.LastAt = event.At
-			if trace != "" {
-				e.traces = append(e.traces, trace)
-			}
-			t.seq++
-			return
+		if join == nil || e.LastAt.After(join.LastAt) {
+			join = e
 		}
 	}
-	if trace != "" {
-		event.traces = []string{trace}
+	if join != nil {
+		join.Count++
+		if event.At.After(join.LastAt) {
+			join.LastAt = event.At
+		}
+		t.seq++
+		return join.ID
 	}
-	t.appendLocked(event)
+	return t.appendLocked(event)
 }
 
-func (t *Tracker) appendLocked(event Event) {
+func (t *Tracker) appendLocked(event Event) uint64 {
+	t.nextID++
+	event.ID = t.nextID
 	t.events = append(t.events, event)
 	if len(t.events) > maxEvents {
 		t.events = append([]Event(nil), t.events[len(t.events)-maxEvents:]...)
 	}
 	t.seq++
+	return event.ID
 }
 
-// recoveredLocked marks the failed tries of a request that has now succeeded.
-func (t *Tracker) recoveredLocked(trace string, at time.Time) {
-	for i := len(t.events) - 1; i >= 0; i-- {
-		e := &t.events[i]
-		if at.Sub(e.LastAt) > recoverWindow {
-			break
-		}
-		kept := e.traces[:0]
-		for _, id := range e.traces {
-			if id == trace {
-				e.Recovered++
-				t.seq++
-				continue
-			}
-			kept = append(kept, id)
-		}
-		e.traces = kept
+// pruneTriesLocked forgets tries too old to recover or to matter now.
+func (t *Tracker) pruneTriesLocked(now time.Time) {
+	keep := 0
+	for keep < len(t.tries) && now.Sub(t.tries[keep].at) > recoverWindow {
+		keep++
 	}
+	if over := len(t.tries) - keep - maxTries; over > 0 {
+		keep += over
+	}
+	if keep > 0 {
+		t.tries = append([]try(nil), t.tries[keep:]...)
+	}
+}
+
+// recoveredLocked marks the failed tries a success makes good: those of the
+// same inbound request, which the proxy retried itself, and those of the
+// same conversation and model before this request began, which the client
+// retried.
+func (t *Tracker) recoveredLocked(trace, scope string, began time.Time) {
+	for i := range t.tries {
+		failed := &t.tries[i]
+		if failed.recovered {
+			continue
+		}
+		sameRequest := trace != "" && failed.trace == trace
+		sameConversation := scope != "" && failed.scope == scope && !failed.at.After(began)
+		if !sameRequest && !sameConversation {
+			continue
+		}
+		failed.recovered = true
+		for j := range t.events {
+			if t.events[j].ID == failed.line {
+				t.events[j].Recovered++
+				t.seq++
+				break
+			}
+		}
+	}
+}
+
+// Failing returns, by kind, the tries that failed within window of now and
+// have not been seen to recover. Failures of the request itself are left
+// out: they say nothing about the hub or a credential.
+func (t *Tracker) Failing(now time.Time, window time.Duration) map[string]int {
+	out := map[string]int{}
+	if t == nil {
+		return out
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, failed := range t.tries {
+		if failed.recovered || failed.kind == KindRequest || now.Sub(failed.at) > window {
+			continue
+		}
+		out[failed.kind]++
+	}
+	return out
 }
 
 // Recent returns the events that last happened within since of now, newest
@@ -297,9 +416,11 @@ func (t *Tracker) Recent(now time.Time, since time.Duration) []Event {
 		if now.Sub(e.LastAt) > since {
 			continue
 		}
-		e.At, e.LastAt, e.traces = e.At.UTC(), e.LastAt.UTC(), nil
+		e.At, e.LastAt = e.At.UTC(), e.LastAt.UTC()
 		out = append(out, e)
 	}
+	// A repeat moves a line's time without moving the line.
+	sort.SliceStable(out, func(i, j int) bool { return out[i].LastAt.After(out[j].LastAt) })
 	return out
 }
 

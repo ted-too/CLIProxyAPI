@@ -17,13 +17,16 @@ const (
 	maxLiveMinutes      = 24 * 60
 	defaultProblemHours = 24
 	maxProblemHours     = 7 * 24
+	// failingWindow is how recent a failed try must be to count as failing now.
+	failingWindow = 10 * time.Minute
 )
 
 // GetActivity returns what the hub is doing and what went wrong lately:
 // the conversations that made a request recently, with the credential each
-// is on and whether routing still holds it there, and the recent problems
-// (failed tries and conversations that changed credential). It asks no
-// provider.
+// is on and whether routing still holds it there, the recent problems
+// (failed tries and conversations that changed credential), and "failing":
+// by kind, the tries of the last ten minutes that were not seen to go
+// through afterwards. It asks no provider.
 //
 // Query parameters:
 //   - minutes: how recent a conversation's latest request must be (default
@@ -51,6 +54,7 @@ func (h *Handler) GetActivity(c *gin.Context) {
 		"window_hours":   hours,
 		"conversations":  live,
 		"problems":       problems.Default().Recent(now, time.Duration(hours)*time.Hour),
+		"failing":        problems.Default().Failing(now, failingWindow),
 	})
 }
 
@@ -76,6 +80,10 @@ func boundedQuery(c *gin.Context, name string, fallback, max int) (int, bool) {
 // request in flight, if any, is not touched. The next request sends its
 // prompt uncached when it lands on a different credential.
 //
+// Antigravity conversations are refused: the router marks a conversation
+// that changed Antigravity account as cross-account and then will not fail
+// it over again, so a move could leave it stuck on an account that runs out.
+//
 // Body: {"session_id": "..."}.
 func (h *Handler) ReleaseConversation(c *gin.Context) {
 	if h == nil || h.authManager == nil {
@@ -94,15 +102,19 @@ func (h *Handler) ReleaseConversation(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "session_id is required"})
 		return
 	}
-	known := cachehealth.Default().Release(raw)
-	removed := 0
-	if sessionID := cliproxysession.NormalizeExplicitID(raw); sessionID != "" {
-		result := h.authManager.InvalidateSessionAffinity(sessionID)
-		removed = result.Removed + result.CacheRemoved + result.LCPRemoved
-	}
-	if !known && removed == 0 {
+	provider, known := cachehealth.Default().ProviderOf(raw)
+	if !known {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no such conversation"})
 		return
+	}
+	if strings.EqualFold(provider, "antigravity") {
+		c.JSON(http.StatusConflict, gin.H{"error": "Antigravity conversations stay on their account"})
+		return
+	}
+	cachehealth.Default().Release(raw)
+	removed := 0
+	if sessionID := cliproxysession.NormalizeExplicitID(raw); sessionID != "" {
+		removed = h.authManager.InvalidateSessionAffinity(sessionID).Removed
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "session_id": raw, "removed": removed})
 }

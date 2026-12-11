@@ -19,22 +19,15 @@ function problem(kind: string, minutesAgo: number, count: number, recovered = 0)
 }
 
 describe("failingNow", () => {
-  it("is empty for a stray failure, an old burst, and tries that recovered", () => {
-    expect(failingNow([problem("upstream", 1, 2)], now).size).toBe(0);
-    expect(failingNow([problem("upstream", 30, 9)], now).size).toBe(0);
-    expect(failingNow([problem("rate_limited", 1, 9, 9)], now).size).toBe(0);
+  it("is empty for a stray failure or nothing at all", () => {
+    expect(failingNow({ upstream: 2 })).toEqual([]);
+    expect(failingNow({})).toEqual([]);
+    expect(failingNow(undefined)).toEqual([]);
+    expect(failingNow(null)).toEqual([]);
   });
 
-  it("ignores bad requests and moves", () => {
-    expect(failingNow([problem("request", 1, 9), problem("moved", 1, 9)], now).size).toBe(0);
-  });
-
-  it("counts what did not recover, by kind", () => {
-    const kinds = failingNow(
-      [problem("overloaded", 2, 4, 1), problem("network", 5, 2), problem("overloaded", 8, 1)],
-      now,
-    );
-    expect([...kinds]).toEqual([
+  it("lists the kinds, largest first, once there are enough", () => {
+    expect(failingNow({ network: 2, overloaded: 4, auth: 0 })).toEqual([
       ["overloaded", 4],
       ["network", 2],
     ]);

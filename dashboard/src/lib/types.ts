@@ -210,9 +210,11 @@ export type CredentialList = { files: Credential[]; observed_at?: string };
 export type LiveConversation = {
   session_id: string;
   provider: string;
-  /** The model and account of its latest request. */
+  /** The model that carries it, and the account that last served that model. */
   model: string;
   auth_index: string;
+  /** The size of its latest prompt: what a move to another account sends again uncached. */
+  prompt_tokens?: number;
   /** Whether routing still holds it on an account, and which: where its next request goes. */
   bound: boolean;
   bound_auth_index?: string;
@@ -259,4 +261,6 @@ export type ActivityReport = {
   window_hours: number;
   conversations: LiveConversation[];
   problems: Problem[];
+  /** By kind, the tries of the last ten minutes that were not seen to go through afterwards. */
+  failing?: Record<string, number> | null;
 };

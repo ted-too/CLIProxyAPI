@@ -32,6 +32,9 @@ func (t *Tracker) Start(ctx context.Context) {
 			restored := make([]Event, 0, len(stored)+len(t.events))
 			for _, e := range stored {
 				if now.Sub(e.LastAt) <= maxAge {
+					// IDs name lines within one run of the process.
+					t.nextID++
+					e.ID = t.nextID
 					restored = append(restored, e)
 				}
 			}
@@ -72,7 +75,6 @@ func (t *Tracker) Flush(ctx context.Context) bool {
 	events := make([]Event, 0, len(t.events))
 	for _, e := range t.events {
 		if now.Sub(e.LastAt) <= maxAge {
-			e.traces = nil
 			events = append(events, e)
 		}
 	}

@@ -122,6 +122,25 @@ Tallies live in the KV store: one value per UTC day (90-day TTL) and the 200
 most recent conversations (7-day TTL), written every 15 minutes when changed
 and on shutdown.
 
+### Recent problems
+
+`internal/problems` is a usage plugin that keeps a short list of what went
+wrong, so no request log has to be kept. Every failed upstream try becomes a
+line with its kind (`rate_limited`, `auth`, `overloaded`, `upstream`,
+`request`, `truncated`, `network`), credential, model, status and the
+provider's own words, shortened and with anything secret-looking cut out
+(address queries, tokens, keys, the name part of an email). The same trouble
+within ten minutes is one line with a count. A try counts as recovered when
+its request then goes through: the same inbound request retried by the proxy,
+or a later request of the same conversation and model. A conversation that is
+answered by a different credential than last time becomes a `moved` line, with
+the failure seen before it on the credential it left, if any.
+
+The list holds 400 lines for 7 days in the KV store, written every 5 minutes
+when changed and on shutdown. Refusals the proxy makes without calling a
+provider (every credential cooling down) produce no usage record and are not
+listed.
+
 ## Dashboard
 
 `dashboard/` is the control panel: a single-page app (Vite+, TanStack Router
@@ -139,6 +158,9 @@ replace it.
 - **Quota**: each provider's pool of weekly allowance, recorded and projected,
   with burn rate, time to empty, the routing order, per-account limits and
   banked-reset advice.
+- **Activity**: the conversations of the last hour with the account each is
+  on, a Move action that routes a conversation's next request afresh, and the
+  problems of the last day.
 - **Cache**: share of input read from cache by day, account and conversation.
 - **Accounts**: state of each credential, pause and resume, and signing a new
   one in.
@@ -246,6 +268,36 @@ Token totals carry `requests`, `input_tokens`, `uncached_tokens`,
 `verdict` is `healthy`, `moved` or `rewriting`. `rewriting` needs two or more
 unexplained cold turns and is only given for providers that report cache
 writes. `cache_reporting` is `read_write`, `read_only` or `none`.
+
+### `GET /v8/management/observability/activity`
+
+Query: `minutes` (default 30, max 1440) and `hours` (default 24, max 168).
+Asks no provider.
+
+- `conversations`: those whose latest request ended within `minutes`, newest
+  first: `session_id`, `provider`, `model` (the model with the most requests,
+  so a client's side calls do not stand for it), `auth_index` (the credential
+  that last served that model), `prompt_tokens` (its latest prompt size),
+  `bound` and `bound_auth_index` (where session affinity sends its next
+  request), `started_at`, `last_at`, `moves`, `total`. Only finished requests
+  are seen, so a conversation in the middle of a long answer shows the time
+  of the request before it.
+- `problems`: the lines described under Recent problems, newest first:
+  `at`, `last_at`, `kind`, `count`, `recovered`, `provider`, `model`,
+  `auth_index`, `from_auth_index` and `cause` (moves), `session_id`, `status`,
+  `message`.
+- `failing`: by kind, the tries of the last ten minutes not seen to recover.
+  It is not kept across a restart.
+
+### `POST /v8/management/routing/conversations/release`
+
+Body: `{"session_id": "..."}`. Lets a conversation go from its credential: the
+session-affinity binding is dropped and routing stops preferring the
+credential that served it, for every request that began before the call, so
+one still running cannot send it back. Its next request is routed afresh and
+sends its prompt uncached if it lands elsewhere. Antigravity conversations
+are refused with 409: the router marks an Antigravity conversation that
+changed account as cross-account and will not fail it over again.
 
 ## Keeping up with upstream
 

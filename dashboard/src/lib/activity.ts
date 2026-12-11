@@ -6,13 +6,8 @@ const MINUTE = 60_000;
 /** A conversation counts as active while its latest request ended this recently. */
 export const ACTIVE_MS = 2 * MINUTE;
 
-/** How far back the status bar looks for trouble that is still going on. */
-const FAILING_WINDOW_MS = 10 * MINUTE;
-/** Fewer failed tries than this in that time is noise. */
+/** Fewer failed tries than this in the hub's ten-minute window is noise. */
 const FAILING_MIN = 3;
-
-/** Kinds that say nothing about the hub or an account: the request's own fault, or a move. */
-const QUIET_KINDS = new Set(["request", "moved"]);
 
 /** Tries of a problem that were not seen to go through afterwards. */
 export function unrecovered(problem: Problem): number {
@@ -20,21 +15,14 @@ export function unrecovered(problem: Problem): number {
 }
 
 /**
- * Failed tries by kind over the last few minutes that did not recover, when
- * there are enough of them to mean something is failing now. Empty otherwise.
+ * What is failing now, by kind, largest first: the hub's count of recent
+ * tries that did not recover, when there are enough of them to mean
+ * something. Empty otherwise.
  */
-export function failingNow(problems: Problem[], now: number): Map<string, number> {
-  const kinds = new Map<string, number>();
-  let total = 0;
-  for (const problem of problems) {
-    if (QUIET_KINDS.has(problem.kind)) continue;
-    if (now - Date.parse(problem.last_at) > FAILING_WINDOW_MS) continue;
-    const open = unrecovered(problem);
-    if (open === 0) continue;
-    kinds.set(problem.kind, (kinds.get(problem.kind) ?? 0) + open);
-    total += open;
-  }
-  return total >= FAILING_MIN ? kinds : new Map();
+export function failingNow(failing: Record<string, number> | null | undefined): [string, number][] {
+  const kinds = Object.entries(failing ?? {}).filter(([, count]) => count > 0);
+  const total = kinds.reduce((sum, [, count]) => sum + count, 0);
+  return total >= FAILING_MIN ? kinds.toSorted((a, b) => b[1] - a[1]) : [];
 }
 
 /**

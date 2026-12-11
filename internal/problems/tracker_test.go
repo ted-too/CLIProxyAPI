@@ -57,7 +57,10 @@ func TestFailuresAreClassifiedAndTheProvidersWordsKept(t *testing.T) {
 	if got := messageOf(`{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed\n your limit."}}`); got != "This request would exceed your limit." {
 		t.Errorf("message %q", got)
 	}
-	if got := messageOf("<html>Bad Gateway</html>"); got != "<html>Bad Gateway</html>" {
+	if got := messageOf("<html>Bad Gateway</html>"); got != "" {
+		t.Errorf("an error page is not a message: %q", got)
+	}
+	if got := messageOf("upstream connect error"); got != "upstream connect error" {
 		t.Errorf("plain body %q", got)
 	}
 	long := messageOf(strings.Repeat("é", 400))
@@ -97,7 +100,8 @@ func TestATryThatWasRetriedAndWentThroughIsRecovered(t *testing.T) {
 	tracker := NewTracker()
 	feed(tracker,
 		failed("s1", "a", "t1", start, 429, ""),
-		failed("s1", "a", "t2", start.Add(time.Second), 429, ""),
+		// A request of another conversation fails the same way, with no session to tell by.
+		failed("", "a", "t2", start.Add(time.Second), 429, ""),
 		// The first request is retried on another account and succeeds.
 		ok("s1", "b", "t1", start.Add(2*time.Second)),
 	)
@@ -106,13 +110,19 @@ func TestATryThatWasRetriedAndWentThroughIsRecovered(t *testing.T) {
 	for i := range events {
 		switch events[i].Kind {
 		case KindRateLimited:
+			if events[i].SessionID == "" {
+				continue
+			}
 			limit = &events[i]
 		case KindMoved:
 			moved = &events[i]
 		}
 	}
-	if limit == nil || limit.Count != 2 || limit.Recovered != 1 {
+	if limit == nil || limit.SessionID != "s1" || limit.Count != 1 || limit.Recovered != 1 {
 		t.Fatalf("rate limit line %+v", limit)
+	}
+	if got := tracker.Failing(start.Add(time.Minute), 10*time.Minute); got[KindRateLimited] != 1 {
+		t.Fatalf("the try that never came back is still failing: %+v", got)
 	}
 	// "a" never served the conversation, so going to "b" is not a move.
 	if moved != nil {
@@ -180,5 +190,82 @@ func TestTheListIsCappedAndSurvivesARestart(t *testing.T) {
 	events := second.Recent(second.now(), 30*24*time.Hour)
 	if len(events) != maxEvents || events[0].AuthIndex != "idx-z" || events[0].Kind != KindAuth {
 		t.Fatalf("after a restart: %d lines, newest %+v", len(events), events[0])
+	}
+}
+
+func TestMessagesAreKeptFreeOfSecrets(t *testing.T) {
+	cases := map[string]string{
+		`Post "https://api.example.com/v1/messages?key=abc123&beta=true": dial tcp: i/o timeout`: `Post "https://api.example.com/v1/messages?… dial tcp: i/o timeout`,
+		`invalid x-api-key sk-ant-REDACTME123 given`:                                             `invalid x-api-key [hidden] given`,
+		`Authorization: Bearer abc.def.ghi rejected`:                                             `Authorization: Bearer [hidden] rejected`,
+		`account someone@example.com is not allowed`:                                             `account …@example.com is not allowed`,
+		`token 0123456789abcdef0123456789abcdef0123 expired`:                                     `token [hidden] expired`,
+		`{"error":{"message":"Your credit balance is too low to access the API."}}`:              `Your credit balance is too low to access the API.`,
+	}
+	for body, want := range cases {
+		if got := messageOf(body); got != want {
+			t.Errorf("messageOf(%q)\n got %q\nwant %q", body, got, want)
+		}
+	}
+}
+
+func TestAClientsOwnRetryThatGoesThroughIsRecovery(t *testing.T) {
+	tracker := NewTracker()
+	feed(tracker,
+		// The client is refused twice and tries again as new requests.
+		failed("s1", "a", "t1", start, 529, ""),
+		failed("s1", "a", "t2", start.Add(5*time.Second), 529, ""),
+		// Another conversation fails at the same time and never comes back.
+		failed("s2", "a", "t3", start.Add(6*time.Second), 529, ""),
+		ok("s1", "a", "t4", start.Add(10*time.Second)),
+	)
+	now := start.Add(time.Minute)
+	var first, second *Event
+	events := tracker.Recent(now, time.Hour)
+	for i := range events {
+		switch events[i].SessionID {
+		case "s1":
+			first = &events[i]
+		case "s2":
+			second = &events[i]
+		}
+	}
+	if first == nil || first.Count != 2 || first.Recovered != 2 {
+		t.Fatalf("the conversation that came back: %+v", first)
+	}
+	if second == nil || second.Recovered != 0 {
+		t.Fatalf("the conversation that did not: %+v", second)
+	}
+	if got := tracker.Failing(now, 10*time.Minute); len(got) != 1 || got[KindOverloaded] != 1 {
+		t.Fatalf("failing now %+v", got)
+	}
+	// What failed long ago is not failing now, however long its line has grown.
+	if got := tracker.Failing(start.Add(12*time.Minute), 10*time.Minute); len(got) != 0 {
+		t.Fatalf("failing after it went quiet %+v", got)
+	}
+}
+
+func TestALineThatKeepsGrowingDoesNotHideOlderOnes(t *testing.T) {
+	tracker := NewTracker()
+	// A rate-limit line is joined every few minutes while a one-off error
+	// after it grows old. Lines are then out of order by when they last
+	// happened, which must not stop a repeat from joining or a success from
+	// making good.
+	feed(tracker,
+		failed("s1", "a", "t1", start, 429, ""),
+		failed("s2", "b", "t2", start.Add(time.Minute), 500, ""),
+	)
+	for i := 1; i <= 4; i++ {
+		feed(tracker, failed("s1", "a", "tx", start.Add(time.Duration(i)*6*time.Minute), 429, ""))
+	}
+	feed(tracker, ok("s1", "a", "tx", start.Add(25*time.Minute)))
+	events := tracker.Recent(start.Add(26*time.Minute), time.Hour)
+	if len(events) != 2 {
+		t.Fatalf("%d lines, want 2: %+v", len(events), events)
+	}
+	limit := events[0]
+	// The first try is too old to be made good by a success 25 minutes on.
+	if limit.Kind != KindRateLimited || limit.Count != 5 || limit.Recovered != 3 {
+		t.Fatalf("rate limit line %+v", limit)
 	}
 }

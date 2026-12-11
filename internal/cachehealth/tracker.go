@@ -191,6 +191,8 @@ type stream struct {
 	LastAt    time.Time `json:"last_at"`
 	LastInput int64     `json:"last_input"`
 	Requests  int64     `json:"requests"`
+	// LastAuthIndex is LastAuth's index, the name the management API uses.
+	LastAuthIndex string `json:"last_auth_index,omitempty"`
 }
 
 // session is a conversation's running state. It is persisted as is, so
@@ -211,10 +213,11 @@ type session struct {
 	// request.
 	LastAuthIndex string `json:"last_auth_index,omitempty"`
 	LastModel     string `json:"last_model,omitempty"`
-	// Released is set when the owner let the conversation go from its
-	// credential: routing then picks afresh, without preferring the one that
-	// served it last. Its next request clears it.
-	Released bool `json:"released,omitempty"`
+	// ReleasedAt is when the owner last let the conversation go from its
+	// credential. Requests that began before it say nothing about where the
+	// conversation belongs now, including one that was still running at the
+	// time and finished after.
+	ReleasedAt time.Time `json:"released_at"`
 }
 
 // Tracker aggregates usage records. It implements usage.Plugin.
@@ -311,7 +314,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	t.dirtySessions = true
 	s.Total.add(one)
 	s.LastAt = at
-	s.LastAuthIndex, s.LastModel, s.Released = record.AuthIndex, strings.TrimSpace(record.Model), false
+	s.LastAuthIndex, s.LastModel = record.AuthIndex, strings.TrimSpace(record.Model)
 	if !contains(s.Accounts, record.AuthIndex) {
 		s.Accounts = append(s.Accounts, record.AuthIndex)
 	}
@@ -349,6 +352,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		}
 	}
 	st.LastAuth, st.LastAt, st.LastInput = record.AuthID, at, in.TotalTokens
+	st.LastAuthIndex = record.AuthIndex
 	st.Requests++
 }
 
@@ -367,13 +371,15 @@ func (t *Tracker) LastCredential(sessionID string, now time.Time) (string, bool)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.sessions[sessionID]
-	if s == nil || s.Released {
+	if s == nil {
 		return "", false
 	}
 	var authID string
 	var last time.Time
 	for _, st := range s.Models {
-		if st != nil && st.LastAt.After(last) {
+		// A request that began before the conversation was released is no
+		// reason to send it back.
+		if st != nil && st.LastAt.After(last) && st.LastAt.After(s.ReleasedAt) {
 			authID, last = st.LastAuth, st.LastAt
 		}
 	}
@@ -383,30 +389,50 @@ func (t *Tracker) LastCredential(sessionID string, now time.Time) (string, bool)
 	return authID, true
 }
 
-// Release makes routing forget which credential last served a conversation,
-// until its next request. It reports whether the conversation is known.
-func (t *Tracker) Release(sessionID string) bool {
+// Release makes routing forget which credential served a conversation, for
+// every request that began before now. It returns the conversation's
+// provider, and whether the conversation is known.
+func (t *Tracker) Release(sessionID string) (provider string, known bool) {
 	if t == nil || sessionID == "" {
-		return false
+		return "", false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.sessions[sessionID]
 	if s == nil {
-		return false
+		return "", false
 	}
-	s.Released = true
+	s.ReleasedAt = t.now()
 	t.dirtySessions = true
-	return true
+	return s.Provider, true
+}
+
+// ProviderOf returns the provider of a known conversation.
+func (t *Tracker) ProviderOf(sessionID string) (string, bool) {
+	if t == nil || sessionID == "" {
+		return "", false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.sessions[sessionID]
+	if s == nil {
+		return "", false
+	}
+	return s.Provider, true
 }
 
 // LiveConversation is a conversation that made a request recently.
 type LiveConversation struct {
 	SessionID string `json:"session_id"`
 	Provider  string `json:"provider"`
-	// Model and AuthIndex are those of its latest request.
+	// Model is the model that carries the conversation: the one with the
+	// most requests, so a client's small side calls on another model do not
+	// stand for it. AuthIndex is the credential that last served that model.
 	Model     string `json:"model"`
 	AuthIndex string `json:"auth_index"`
+	// PromptTokens is the size of that model's latest prompt: what a move to
+	// another credential sends again uncached.
+	PromptTokens int64 `json:"prompt_tokens"`
 	// Bound is whether routing still holds it on a credential, and
 	// BoundAuthIndex which one: where its next request goes. Both are filled
 	// in by the management handler, which can ask the router.
@@ -436,17 +462,24 @@ func (t *Tracker) Live(now time.Time, window time.Duration) []LiveConversation {
 			SessionID: s.ID, Provider: s.Provider, Model: s.LastModel, AuthIndex: s.LastAuthIndex,
 			StartedAt: s.StartedAt.UTC(), LastAt: s.LastAt.UTC(), Moves: s.Moves, Total: s.Total.withRate(),
 		}
-		// State saved before these were kept has neither.
+		var main *stream
+		for model, st := range s.Models {
+			if st == nil {
+				continue
+			}
+			if main == nil || st.Requests > main.Requests || (st.Requests == main.Requests && st.LastAt.After(main.LastAt)) {
+				main, live.Model = st, model
+			}
+		}
+		if main != nil {
+			live.PromptTokens = main.LastInput
+			// State saved before the index was kept per model has none.
+			if main.LastAuthIndex != "" {
+				live.AuthIndex = main.LastAuthIndex
+			}
+		}
 		if live.AuthIndex == "" && len(s.Accounts) > 0 {
 			live.AuthIndex = s.Accounts[len(s.Accounts)-1]
-		}
-		if live.Model == "" {
-			var last time.Time
-			for model, st := range s.Models {
-				if st != nil && st.LastAt.After(last) {
-					live.Model, last = model, st.LastAt
-				}
-			}
 		}
 		out = append(out, live)
 	}
