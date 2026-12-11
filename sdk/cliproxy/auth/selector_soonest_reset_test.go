@@ -200,6 +200,33 @@ func TestSoonestResetSelectorStartsAnIdleClockWithOneSession(t *testing.T) {
 	}
 }
 
+func TestSoonestResetSelectorServesAccountsOnPaceAfterTheRest(t *testing.T) {
+	onPace := func(strain float64, in time.Duration) ResetOutlook {
+		return ResetOutlook{Known: true, Deadline: time.Now().Add(in), Basis: ResetBasisOnPace, Strain: strain}
+	}
+	source := &fakeOutlooks{outlooks: map[string]ResetOutlook{
+		"a": onPace(1.5, time.Hour),
+		"b": dated(90 * time.Hour),
+		"c": onPace(1.2, 50*time.Hour),
+		"d": {Known: true, Basis: ResetBasisNoDeadline},
+		"e": {Known: true, Blocked: true, Basis: ResetBasisNearLimit},
+	}}
+	selector := &SoonestResetSelector{Source: source}
+	// The account that would be left with quota comes first, however much
+	// sooner another one resets, then one with nothing at stake.
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, soonestTestAuths("a", "b", "c", "d", "e")); got != "b" {
+		t.Fatalf("pick = %q, want b", got)
+	}
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, soonestTestAuths("a", "c", "d", "e")); got != "d" {
+		t.Fatalf("pick without b = %q, want d", got)
+	}
+	// Among accounts already on pace, the one least over, and all of them
+	// before an account inside its reserve.
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, soonestTestAuths("a", "c", "e")); got != "c" {
+		t.Fatalf("pick among accounts on pace = %q, want c", got)
+	}
+}
+
 type fakeHistory map[string]string
 
 func (f fakeHistory) LastCredential(sessionID string, _ time.Time) (string, bool) {

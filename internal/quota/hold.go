@@ -270,18 +270,21 @@ func (t *Tracker) heldWorkLocked(authID string, now time.Time) *heldWork {
 }
 
 // holdFor sizes the share of a window kept for exclusive work filling it at
-// the given pace, in percent per minute.
-func holdFor(kind string, pace float64) float64 {
+// the given pace, in percent per minute. left is how many minutes the window
+// has until it resets: work done after the refill needs nothing kept, so the
+// share shrinks to nothing as the reset arrives.
+func holdFor(kind string, pace, left float64) float64 {
 	floor, ceiling := minLongHoldPercent, maxLongHoldPercent
 	if kind == KindSession {
 		floor, ceiling = minHoldPercent, maxHoldPercent
 	}
-	return math.Min(ceiling, math.Max(floor, pace*holdMinutes))
+	minutes := math.Min(holdMinutes, math.Max(0, left))
+	return math.Min(ceiling, math.Max(floor*minutes/holdMinutes, pace*minutes))
 }
 
 // holdOn returns the hold a window carries for the given exclusive work: nil
 // when none of that work draws on the window.
-func (h *heldWork) holdOn(w Window, pace float64) *Hold {
+func (h *heldWork) holdOn(w Window, pace, left float64) *Hold {
 	if h == nil {
 		return nil
 	}
@@ -296,7 +299,7 @@ func (h *heldWork) holdOn(w Window, pace float64) *Hold {
 		return nil
 	}
 	sort.Strings(hold.Models)
-	hold.Percent = math.Round(holdFor(w.Kind, pace*h.share)*10) / 10
+	hold.Percent = math.Round(holdFor(w.Kind, pace*h.share, left)*10) / 10
 	return hold
 }
 

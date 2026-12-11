@@ -276,6 +276,19 @@ func TestAShareIsHeldForLiveConversationsOnlyThisAccountCanServe(t *testing.T) {
 	}
 }
 
+func TestHeldShareShrinksTowardsAReset(t *testing.T) {
+	// One percent a minute of exclusive work: an hour's worth is capped at
+	// half a session window, and nothing is kept for the hour after a refill.
+	for left, want := range map[float64]float64{600: maxHoldPercent, 30: 30, 6: 6, 0: 0} {
+		if got := holdFor(KindSession, 1, left); got != want {
+			t.Fatalf("hold with %v minutes to the reset = %v, want %v", left, got, want)
+		}
+	}
+	if got := holdFor(KindSession, 0, 30); got != minHoldPercent/2 {
+		t.Fatalf("idle hold half an hour before the reset = %v", got)
+	}
+}
+
 func TestHeldShareFollowsThePaceOfTheExclusiveWork(t *testing.T) {
 	f := newHoldFixture(t)
 	// The session window fills at half a percent a minute.

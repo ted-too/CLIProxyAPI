@@ -157,7 +157,7 @@ func newFixture(t *testing.T) *fixture {
 	selector := coreauth.NewSessionAffinitySelectorWithConfig(coreauth.SessionAffinityConfig{
 		Fallback: &coreauth.RoundRobinSelector{},
 		TTL:      time.Hour,
-		RebindOn: "any",
+		RebindOn: "quota",
 
 		AntigravityRepeatFailover: coreauth.MoveAntigravityConversationsAgain,
 	})

@@ -87,12 +87,26 @@ func reserveFloor(kind string) float64 {
 	return minLongReservePercent
 }
 
-func reserveFor(kind string, pace float64) float64 {
+// reserveFor sizes a window's reserve from its pace, in percent per minute.
+// left is how many minutes the window has until it resets: nothing needs
+// keeping for work that will happen after the refill, so the reserve shrinks
+// to nothing as the reset arrives.
+func reserveFor(kind string, pace, left float64) float64 {
 	ceiling := maxLongReservePercent
 	if kind == KindSession {
 		ceiling = maxReservePercent
 	}
-	return math.Min(ceiling, math.Max(reserveFloor(kind), pace*reserveMinutes))
+	minutes := math.Min(reserveMinutes, math.Max(0, left))
+	return math.Min(ceiling, math.Max(reserveFloor(kind)*minutes/reserveMinutes, pace*minutes))
+}
+
+// minutesLeft is how long a window has until it resets; without a reset
+// time, for ever.
+func minutesLeft(w Window, now time.Time) float64 {
+	if w.ResetsAt == nil {
+		return math.Inf(1)
+	}
+	return w.ResetsAt.Sub(now).Minutes()
 }
 
 // view returns the credential's snapshot as routing and reports should see
@@ -139,8 +153,16 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 			}
 		}
 		w.BurnPercentPerMinute = math.Round(pace*10000) / 10000
-		w.ReservePercent = math.Round(reserveFor(w.Kind, pace)*10) / 10
-		w.Hold = held.holdOn(*w, pace)
+		left := minutesLeft(*w, now)
+		w.ReservePercent = math.Round(reserveFor(w.Kind, pace, left)*10) / 10
+		w.Hold = held.holdOn(*w, pace, left)
+		if w.Kind != KindSession {
+			if perHour, known := t.dayPaceLocked(authID, *w, now); known {
+				heading := math.Round(headingFor(*w, perHour, now)*10) / 10
+				perHour = math.Round(perHour*1000) / 1000
+				w.PacePercentPerHour, w.HeadingPercent = &perHour, &heading
+			}
+		}
 	}
 	snapshot.Windows = windows
 	snapshot.Size = t.sizeLocked(authID)

@@ -26,7 +26,12 @@ const (
 	// idles puts its next reset an hour further off, so one new session is
 	// sent there first to start it.
 	ResetBasisUnstarted = "unstarted"
-	ResetBasisUnknown   = "unknown"
+	// ResetBasisOnPace marks a credential whose current work will use its
+	// quota up before it resets. More work only brings the day it runs dry
+	// forward, so new sessions go first to credentials that would otherwise
+	// be left with quota.
+	ResetBasisOnPace  = "on_pace"
+	ResetBasisUnknown = "unknown"
 )
 
 // ResetOutlook describes when a credential's unused quota for a model would
@@ -50,6 +55,9 @@ type ResetOutlook struct {
 	Basis string
 	// BasisID names the window or banked reset behind Basis.
 	BasisID string
+	// Strain says how far a ResetBasisOnPace credential is over: where its
+	// usage is heading by its reset, as a multiple of its whole quota.
+	Strain float64
 }
 
 // ResetOutlookSource supplies quota outlooks to SoonestResetSelector.
@@ -116,7 +124,7 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 		return s.rotateAmong(ctx, provider, model, opts, available)
 	}
 
-	var dated, undated, nearLimit, exhausted, held []*Auth
+	var dated, undated, onPace, nearLimit, exhausted, held []*Auth
 	var unstarted *Auth
 	var unstartedLimit string
 	deadlines := make(map[string]ResetOutlook, len(available))
@@ -133,6 +141,9 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 			nearLimit = append(nearLimit, candidate)
 		case outlook.Known && outlook.Blocked:
 			exhausted = append(exhausted, candidate)
+		case outlook.Known && outlook.Basis == ResetBasisOnPace:
+			deadlines[candidate.ID] = outlook
+			onPace = append(onPace, candidate)
 		case outlook.Known && !outlook.Deadline.IsZero():
 			deadlines[candidate.ID] = outlook
 			dated = append(dated, candidate)
@@ -161,6 +172,18 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 	}
 	if len(undated) > 0 {
 		return s.rotateAmong(ctx, provider, model, opts, undated)
+	}
+	// Every account with room already has the work to use its quota up. The
+	// one least over lasts longest, so it takes the next session.
+	if len(onPace) > 0 {
+		sort.SliceStable(onPace, func(i, j int) bool {
+			oi, oj := deadlines[onPace[i].ID], deadlines[onPace[j].ID]
+			if oi.Strain != oj.Strain {
+				return oi.Strain < oj.Strain
+			}
+			return onPace[i].ID < onPace[j].ID
+		})
+		return onPace[0], nil
 	}
 	// Nothing has comfortable room: an account with a little left beats one
 	// with none.

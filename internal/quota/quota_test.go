@@ -3,6 +3,7 @@ package quota
 import (
 	"context"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -841,14 +842,26 @@ func TestWeeklyWindowKeepsAReserveToo(t *testing.T) {
 }
 
 func TestBurnPaceBoundsAndFades(t *testing.T) {
-	if got := reserveFor(KindSession, 0); got != minReservePercent {
+	if got := reserveFor(KindSession, 0, math.Inf(1)); got != minReservePercent {
 		t.Fatalf("idle reserve %v", got)
 	}
-	if got := reserveFor(KindSession, 10); got != maxReservePercent {
+	if got := reserveFor(KindSession, 10, math.Inf(1)); got != maxReservePercent {
 		t.Fatalf("capped reserve %v", got)
 	}
-	if got := reserveFor(KindWeekly, 10); got != maxLongReservePercent {
+	if got := reserveFor(KindWeekly, 10, math.Inf(1)); got != maxLongReservePercent {
 		t.Fatalf("capped weekly reserve %v", got)
+	}
+	// Nothing is kept for work that falls after the refill: five minutes
+	// before a reset the reserve is a quarter of what it was, and at the
+	// reset it is gone.
+	if got := reserveFor(KindSession, 0, 5); got != minReservePercent/4 {
+		t.Fatalf("idle reserve five minutes before the reset %v", got)
+	}
+	if got := reserveFor(KindSession, 1, 5); got != 5 {
+		t.Fatalf("reserve at one percent a minute, five minutes before the reset %v", got)
+	}
+	if got := reserveFor(KindSession, 1, 0); got != 0 {
+		t.Fatalf("reserve at the reset %v", got)
 	}
 	state := &burnState{}
 	resets := at("2026-12-10T19:00:00Z")

@@ -8,6 +8,12 @@ export type QuotaWindow = {
   except_models?: string[];
   /** Models the limit covers beyond those it names, read from the provider's responses. */
   also_models?: string[];
+  /** How fast a weekly limit filled over the last day, in percent per hour. */
+  pace_percent_per_hour?: number;
+  /** Where its usage will stand at its reset at that pace; 100 or more means it is used up first. */
+  heading_percent?: number;
+  /** A conversation was sent to start this limit's clock and the provider has not shown it yet. */
+  starting?: boolean;
   used_percent: number;
   resets_at?: string;
   burn_percent_per_minute?: number;
@@ -71,6 +77,7 @@ export type RoutingBasis =
   | "near_limit"
   | "held"
   | "unstarted"
+  | "on_pace"
   | "unknown";
 
 export type RankedAccount = {

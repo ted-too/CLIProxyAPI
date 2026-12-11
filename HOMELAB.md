@@ -192,12 +192,38 @@ routing:
   session-affinity: true
 ```
 
-New sessions go to the credential whose unused quota would be lost soonest:
-the earliest weekly window reset for the requested model, or a banked reset
-expiring unredeemed if that comes first. Ties fall back to the next deadline.
-Credentials without data are rotated evenly. Those inside a reserve come
-after everything with room, then exhausted ones, and last those holding what
-they have left for work only they can serve (above).
+The aim is to end every account's week with nothing left unused, and to get
+there without running an account dry early, because then all its
+conversations have to move at once and each move resends a prompt uncached.
+
+New sessions are ranked in this order:
+
+1. **A clock that has not started** (`unstarted`): one session, see below.
+2. **Accounts that would be left with quota** (`window_reset`,
+   `banked_reset_expiry`): the earliest loss first, which is the weekly reset
+   for the requested model or a banked reset expiring unredeemed. Ties fall
+   back to the next deadline. Quota that expires first is used first.
+3. **Accounts with nothing at stake or no data** (`no_deadline`, `unknown`),
+   rotated evenly.
+4. **Accounts on pace** (`on_pace`): the work already on them uses their
+   quota up before it resets. The one least over comes first.
+5. **Accounts inside their reserve** (`near_limit`), then **exhausted** ones,
+   then those **holding** what they have left for work only they can serve.
+
+Step 4 is what splits the burn. Each weekly window has a heading: its usage
+plus its pace over the last day times the hours to its reset
+(`pace_percent_per_hour`, `heading_percent`). At 100 or more the account
+needs no more work, so the next session goes to the next account that does.
+Each account ends up with the work it takes to finish at its own reset, and
+no more. A day is the span because it evens out the hours nobody is working.
+The pace is the provider's own percent, so use outside the proxy counts and
+plan sizes play no part. A banked reset about to lapse is drained whatever
+the pace. Until a window has been watched for an hour it has no heading and
+is ranked by its reset alone.
+
+The reserve and the hold look at the clock too. Each is room for some
+minutes of work, and work after a refill needs none kept, so both shrink to
+nothing over the last minutes before a window resets.
 
 A long limit starts counting down at its first use. An account that has
 never been used, or whose week has just rolled over, has no deadline, so it
@@ -218,7 +244,7 @@ the last hour goes back to the credential that served it (from the cache
 tallies below), unless that credential is exhausted.
 
 Code: `sdk/cliproxy/auth/selector_soonest_reset.go`,
-`internal/quota/start.go`.
+`internal/quota/pace.go`, `internal/quota/start.go`.
 
 ### Cache health
 
@@ -319,13 +345,13 @@ Query: `model` (return only the order this model gets), `refresh`:
 | `min_refresh_interval_seconds` | Shortest gap between two reads of one credential. |
 | `accounts[]` | `auth_index`, `provider`, `label`, `plan`, `checked_at` (last full read), `usage_at` (last usage figures), `error`. |
 | `accounts[].models`, `accounts[].exclusive_models` | The model IDs the account reports, and those among them no other credential can serve. Absent for providers that cannot list models. |
-| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `also_models` (models the limit covers beyond those it names), `used_percent`, `resets_at`, `burn_percent_per_minute` (measured, omitted while zero), `reserve_percent`, `hold` while a share is kept for exclusive work (`percent`, `models`, `conversations`, `until`), and `starting` once a session has been sent to start the window's clock. |
+| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `also_models` (models the limit covers beyond those it names), `used_percent`, `resets_at`, `burn_percent_per_minute` (measured, omitted while zero), `reserve_percent`, `hold` while a share is kept for exclusive work (`percent`, `models`, `conversations`, `until`), `starting` once a session has been sent to start the window's clock, and on weekly windows `pace_percent_per_hour` and `heading_percent`. |
 | `accounts[].banked_resets[]` | `id`, `label`, `clears` (window IDs), `count`, `expires_at`, `usable`, `requires_limit`, `unavailable_reason`. |
 | `routing[]` | One entry per `provider` and model family: `models` (name fragments the order applies to; absent means every model no other entry of the provider names) and `order[]` of `rank`, `auth_index`, `label`, `deadline`, `basis`, `basis_id`, `blocked`. |
 | `recommendations[]` | One per banked reset: `action`, `reason`, `message`, `urgency`, `expires_at`, `redeem_by`, `refills[]`. |
 
 `basis` is one of `unstarted`, `window_reset`, `banked_reset_expiry`,
-`no_deadline`, `exhausted`, `near_limit`, `held`, `unknown`. With `model` set, `order[]`
+`no_deadline`, `on_pace`, `near_limit`, `exhausted`, `held`, `unknown`. With `model` set, `order[]`
 lists only the accounts that can serve that model.
 
 `action` is one of `redeem_now` (a limit is used up on every account of the
@@ -364,7 +390,8 @@ Query: `days` (default 14, max 35). Asks no provider.
 | `from`, `to` | The span covered. |
 | `persisted` | `false` when the KV store is off and history is memory-only. |
 | `accounts[]` | `auth_index`, `provider`, `label`, `windows[]`. |
-| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models` (the window's current details) and `points[]`. |
+| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models` (the window's current details), `points[]`, and on long windows `ended[]`. |
+| `ended[]` | One entry per period that finished inside the report: `t` (when it reset) and `u` (percent used when last read before that). What was left was lost. This is the score the routing is kept by. |
 | `points[]` | `t` (Unix seconds), `u` (used percent), `r` (the window's reset time in Unix seconds, absent while unknown). A point is written only when a reading changes. |
 
 ### `GET /v8/management/observability/cache`

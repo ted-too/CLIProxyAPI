@@ -226,10 +226,10 @@ func holdNames(snapshot Snapshot, fragment string) bool {
 }
 
 // rank mirrors SoonestResetSelector: an account whose clock has not started,
-// then dated accounts by deadline, then
-// accounts with nothing at stake or no data, then those near a limit, then
-// exhausted ones, then those keeping what they have left for work only they
-// can serve. elsewhere says whether another credential can serve the model.
+// then dated accounts by deadline, then accounts with nothing at stake or no
+// data, then those already on pace to use their quota up (least over first),
+// then those near a limit, then exhausted ones, then those keeping what they
+// have left for work only they can serve. elsewhere says whether another credential can serve the model.
 func rank(group []Snapshot, model string, elsewhere func(Snapshot, string) bool, now time.Time) []RankedAccount {
 	type entry struct {
 		account RankedAccount
@@ -244,11 +244,13 @@ func rank(group []Snapshot, model string, elsewhere func(Snapshot, string) bool,
 		case outlook.Known && !outlook.Blocked && outlook.Basis == coreauth.ResetBasisUnstarted:
 			e.class = -1
 		case outlook.Known && outlook.Blocked && outlook.Basis == coreauth.ResetBasisHeld:
-			e.class = 4
+			e.class = 5
 		case outlook.Known && outlook.Blocked && outlook.Basis == coreauth.ResetBasisNearLimit:
-			e.class = 2
-		case outlook.Known && outlook.Blocked:
 			e.class = 3
+		case outlook.Known && outlook.Blocked:
+			e.class = 4
+		case outlook.Known && outlook.Basis == coreauth.ResetBasisOnPace:
+			e.class, e.outlook = 2, outlook
 		case outlook.Known && !outlook.Deadline.IsZero():
 			e.class, e.outlook = 0, outlook
 			deadline := outlook.Deadline.UTC()
@@ -264,6 +266,9 @@ func rank(group []Snapshot, model string, elsewhere func(Snapshot, string) bool,
 			if less, decided := coreauth.EarlierResetOutlook(entries[i].outlook, entries[j].outlook); decided {
 				return less
 			}
+		}
+		if entries[i].class == 2 && entries[i].outlook.Strain != entries[j].outlook.Strain {
+			return entries[i].outlook.Strain < entries[j].outlook.Strain
 		}
 		return entries[i].account.Label < entries[j].account.Label
 	})

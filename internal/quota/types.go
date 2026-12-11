@@ -53,6 +53,13 @@ type Window struct {
 	// Starting is set once a new session has been sent to the account to
 	// start this window's clock, until the provider shows the clock.
 	Starting bool `json:"starting,omitempty"`
+	// PacePercentPerHour is how fast a long window filled over the last day,
+	// and HeadingPercent where its usage will stand at its reset if that
+	// goes on. A heading of 100 or more means the work already on the
+	// account uses the window up, so new sessions go elsewhere first. Both
+	// are absent until the window has been watched long enough; see pace.go.
+	PacePercentPerHour *float64 `json:"pace_percent_per_hour,omitempty"`
+	HeadingPercent     *float64 `json:"heading_percent,omitempty"`
 }
 
 // Hold is the share of a window an account keeps for work only it can do.

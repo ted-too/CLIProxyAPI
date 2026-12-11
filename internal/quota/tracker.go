@@ -426,7 +426,8 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 			out.Secondary = at
 		}
 	}
-	nearLimit, held, unstarted := "", "", ""
+	nearLimit, held, unstarted, strained := "", "", "", ""
+	strain := 0.0
 	for _, w := range snapshot.Windows {
 		if !w.AppliesTo(model) {
 			continue
@@ -447,9 +448,10 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 			// that fills fast (a small plan) stops taking new sessions earlier.
 			// It applies to every kind of window: whichever limit is closest
 			// to running out is the one that would cut a new session short.
+			// A snapshot that was never annotated has no reserve of its own.
 			reserve := w.ReservePercent
-			if floor := reserveFloor(w.Kind); reserve < floor {
-				reserve = floor
+			if reserve <= 0 && minutesLeft(w, now) >= reserveMinutes {
+				reserve = reserveFloor(w.Kind)
 			}
 			if nearLimit == "" && w.UsedPercent >= 100-reserve {
 				nearLimit = w.ID
@@ -466,6 +468,10 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 		}
 		if w.ResetsAt != nil {
 			consider(w.ResetsAt.Truncate(time.Second), coreauth.ResetBasisWindowReset, w.ID)
+			// The work already on the account uses this window up (pace.go).
+			if w.HeadingPercent != nil && *w.HeadingPercent >= 100 && *w.HeadingPercent/100 > strain {
+				strain, strained = *w.HeadingPercent/100, w.ID
+			}
 		} else if unstarted == "" && !w.Starting && w.UsedPercent <= 0 {
 			// Nothing used and no reset time: its clock has not started.
 			unstarted = w.ID
@@ -496,6 +502,11 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 		if clearsRelevant {
 			consider(reset.ExpiresAt.Truncate(time.Second), coreauth.ResetBasisBankedExpiry, reset.ID)
 		}
+	}
+	// A banked reset about to lapse is drained for whatever its pace: the
+	// refill it buys is lost otherwise.
+	if strained != "" && out.Basis != coreauth.ResetBasisBankedExpiry {
+		out.Basis, out.BasisID, out.Strain = coreauth.ResetBasisOnPace, strained, strain
 	}
 	return out
 }

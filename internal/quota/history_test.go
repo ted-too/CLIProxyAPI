@@ -68,6 +68,27 @@ func TestHistoryRecordsOnlyChanges(t *testing.T) {
 	}
 }
 
+func TestHistoryKeepsScoreOfFinishedWeeks(t *testing.T) {
+	tracker := NewTracker()
+	end := at("2026-12-10T16:00:00Z")
+	tracker.now = func() time.Time { return end.Add(3 * time.Hour) }
+	// A week read at 60% and then 72% before its reset, and the new week
+	// after it. A session window is not scored: it refills within hours.
+	reading(tracker, "a", testNow, weekly(60, "2026-12-10T16:00:00Z"), session(10, "2026-12-10T15:00:00Z"))
+	reading(tracker, "a", testNow.Add(time.Hour), weekly(72, "2026-12-10T16:00:00Z"), session(40, "2026-12-10T15:00:00Z"))
+	reading(tracker, "a", end.Add(time.Hour), weekly(3, "2026-12-17T16:00:00Z"), session(5, "2026-12-10T21:00:00Z"))
+	reading(tracker, "a", end.Add(2*time.Hour), weekly(9, "2026-12-17T16:00:00Z"), session(20, "2026-12-10T21:00:00Z"))
+
+	for _, w := range tracker.History(context.Background(), 2, tracker.now()).Accounts[0].Windows {
+		switch {
+		case w.ID == "five_hour" && len(w.Ended) != 0:
+			t.Fatalf("a session window was scored: %+v", w.Ended)
+		case w.ID == "seven_day" && (len(w.Ended) != 1 || w.Ended[0].T != end.Unix() || w.Ended[0].Used != 72):
+			t.Fatalf("finished weeks %+v, want one that ended at 72%% used", w.Ended)
+		}
+	}
+}
+
 func TestHistorySurvivesARestart(t *testing.T) {
 	if errConfigure := kvstore.ConfigureLocal(true, filepath.Join(t.TempDir(), "kv.db")); errConfigure != nil {
 		t.Fatalf("configure kv: %v", errConfigure)

@@ -50,6 +50,36 @@ type WindowHistory struct {
 	Models       []string       `json:"models,omitempty"`
 	ExceptModels []string       `json:"except_models,omitempty"`
 	Points       []HistoryPoint `json:"points"`
+	// Ended lists the periods of a long window that finished inside the
+	// report: the score routing is kept by.
+	Ended []PeriodEnd `json:"ended,omitempty"`
+}
+
+// PeriodEnd is one finished period of a window: when it reset, and how much
+// of it had been used when it was last read before that. The rest was lost.
+// The last read can be some time before the reset, so Used is a floor.
+type PeriodEnd struct {
+	// T is the reset time in Unix seconds.
+	T int64 `json:"t"`
+	// Used is the used percent last seen, 0-100.
+	Used float64 `json:"u"`
+}
+
+// periodEnds finds the finished periods in a window's readings, oldest first.
+func periodEnds(points []HistoryPoint) []PeriodEnd {
+	var out []PeriodEnd
+	for i := 1; i < len(points); i++ {
+		last, next := points[i-1], points[i]
+		// Still inside the period the earlier reading belongs to.
+		if last.Reset == 0 || last.Reset > next.T {
+			continue
+		}
+		if next.Reset != 0 && math.Abs(float64(next.Reset-last.Reset)) <= samePeriodSlack.Seconds() {
+			continue
+		}
+		out = append(out, PeriodEnd{T: last.Reset, Used: last.Used})
+	}
+	return out
 }
 
 // AccountHistory is one credential's windows.
@@ -336,6 +366,9 @@ func (t *Tracker) History(ctx context.Context, days int, now time.Time) HistoryR
 			entry := WindowHistory{ID: windowID, Points: points}
 			if w, okWindow := snapshot.window(windowID); okWindow {
 				entry.Kind, entry.Label, entry.Models, entry.ExceptModels = w.Kind, w.Label, w.Models, w.ExceptModels
+			}
+			if entry.Kind != KindSession {
+				entry.Ended = periodEnds(points)
 			}
 			account.Windows = append(account.Windows, entry)
 		}
