@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useId, useState, type CSSProperties, type FormEvent } from "react";
 
+import { LimitsTable, type LimitsRow } from "@/components/limits";
+import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
-import { BrandAvatar, BrandIcon, Empty, Pill, SmallButton } from "@/components/ui";
+import { BrandIcon, Empty, Pill, SmallButton } from "@/components/ui";
 import { api } from "@/lib/api";
 import { maskLabel, parseTime, providerName, relative } from "@/lib/format";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
@@ -11,7 +13,13 @@ import { useSession } from "@/lib/session";
 import type { Credential, QuotaAccount } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 
-export const Route = createFileRoute("/accounts")({ component: AccountsPage });
+type Search = { focus?: string };
+
+export const Route = createFileRoute("/accounts")({
+  validateSearch: (search: Record<string, unknown>): Search =>
+    typeof search["focus"] === "string" ? { focus: search["focus"] } : {},
+  component: AccountsPage,
+});
 
 /** Providers the hub can sign in to from this page. */
 const SIGN_IN_PROVIDERS = ["claude", "antigravity", "codex"];
@@ -28,10 +36,17 @@ function AccountsPage() {
   const credentials = useQuery(credentialsQuery);
   const quota = useQuery(quotaQuery);
   const [pausing, setPausing] = useState<string | null>(null);
+  const { focus } = Route.useSearch();
   const reload = useCallback(
     () => client.invalidateQueries({ queryKey: credentialsQuery.queryKey }),
     [client],
   );
+
+  // Arriving from a link to one account brings it into view.
+  useEffect(() => {
+    if (focus && credentials.data)
+      document.querySelector(`#account-${CSS.escape(focus)}`)?.scrollIntoView({ block: "center" });
+  }, [focus, credentials.data]);
 
   const setDisabled = useMutation({
     mutationFn: ({ name, disabled }: { name: string; disabled: boolean }) =>
@@ -43,27 +58,88 @@ function AccountsPage() {
   });
   const clearCooldown = useMutation({ mutationFn: api.clearCooldown, onSettled: reload });
 
-  const files = (credentials.data?.files ?? []).toSorted(
-    (a, b) =>
-      (a.provider ?? "").localeCompare(b.provider ?? "") || labelOf(a).localeCompare(labelOf(b)),
-  );
+  const files = credentials.data?.files ?? [];
   const readings = new Map(
     (quota.data?.accounts ?? []).map((account) => [account.auth_index, account]),
   );
+  const providers = [...new Set(files.map((file) => file.provider ?? "unknown"))].toSorted();
+
+  const rowFor = (credential: Credential): LimitsRow => {
+    const created = parseTime(credential.created_at);
+    const reading = readings.get(credential.auth_index);
+    const resting = (credential.cooldowns ?? []).length > 0 || credential.quota_blocked === true;
+    const requests = (credential.success ?? 0) + (credential.failed ?? 0);
+    const label = maskLabel(labelOf(credential), showEmails);
+    return {
+      key: credential.id,
+      id: `account-${credential.auth_index}`,
+      highlighted: focus === credential.auth_index,
+      windows: reading?.windows ?? [],
+      note: reading?.action?.message ?? reading?.error ?? "No limits read yet.",
+      lead: (
+        <div className="min-w-0 pl-2">
+          <div className="flex items-center gap-2">
+            <span className="truncate text-sm font-medium text-ink">{label}</span>
+            <State credential={credential} resting={resting} reading={reading} />
+          </div>
+          <p className="mt-1 truncate text-xs text-ink-subtle">
+            {created !== null && `added ${relative(created, now)} · `}
+            {requests.toLocaleString()} requests
+            {(credential.failed ?? 0) > 0 && `, ${credential.failed} failed`}
+          </p>
+        </div>
+      ),
+      trail: (
+        <>
+          {reading?.action?.url && (
+            <SmallButton href={reading.action.url}>Verify account</SmallButton>
+          )}
+          {resting && (
+            <SmallButton
+              title="Stops waiting out the limit the provider reported and tries this account again."
+              disabled={clearCooldown.isPending}
+              onClick={() => clearCooldown.mutate(credential.auth_index)}
+            >
+              Use again now
+            </SmallButton>
+          )}
+          {credential.disabled ? (
+            <SmallButton
+              disabled={setDisabled.isPending}
+              onClick={() => setDisabled.mutate({ name: credential.name, disabled: false })}
+            >
+              Resume
+            </SmallButton>
+          ) : pausing === credential.id ? (
+            <>
+              <SmallButton
+                aria-label={`Confirm pausing ${label}`}
+                disabled={setDisabled.isPending}
+                onClick={() => setDisabled.mutate({ name: credential.name, disabled: true })}
+              >
+                Confirm pause
+              </SmallButton>
+              <SmallButton onClick={() => setPausing(null)}>Cancel</SmallButton>
+            </>
+          ) : (
+            <SmallButton onClick={() => setPausing(credential.id)}>Pause</SmallButton>
+          )}
+        </>
+      ),
+    };
+  };
 
   return (
     <Shell title="Accounts">
       <div className="page-content">
-        <header className="page-head enter" style={{ "--i": 1 } as CSSProperties}>
-          <div className="page-head-text">
-            <h1 className="page-title">Accounts</h1>
-            <p className="page-sub">
-              {credentials.data
-                ? `${files.length} signed in to the hub. Request counts are since it last started.`
-                : "Signed in to the hub"}
-            </p>
-          </div>
-        </header>
+        <PageHeader
+          title="Accounts"
+          sub={
+            credentials.data
+              ? `${files.length} signed in to the hub · request counts are since it last started`
+              : "Signed in to the hub"
+          }
+        />
 
         {credentials.isError && !credentials.data && (
           <Empty title="The hub could not be reached">{credentials.error.message}</Empty>
@@ -73,86 +149,52 @@ function AccountsPage() {
             {(setDisabled.error ?? clearCooldown.error)?.message}
           </p>
         )}
+        {credentials.data && files.length === 0 && (
+          <Empty title="No accounts yet">
+            Add one below to start routing requests through the hub.
+          </Empty>
+        )}
 
-        {credentials.data && (
-          <section
-            className="block enter"
-            style={{ "--i": 2 } as CSSProperties}
-            aria-label="Accounts"
-          >
-            {files.length === 0 ? (
-              <Empty title="No accounts yet">
-                Add one below to start routing requests through the hub.
-              </Empty>
-            ) : (
-              <ul className="pr-list">
-                {files.map((credential) => {
-                  const created = parseTime(credential.created_at);
-                  const reading = readings.get(credential.auth_index);
-                  const resting =
-                    (credential.cooldowns ?? []).length > 0 || credential.quota_blocked === true;
-                  const requests = (credential.success ?? 0) + (credential.failed ?? 0);
-                  return (
-                    <li key={credential.id} className="pr-row">
-                      <BrandAvatar provider={credential.provider ?? ""} />
-                      <div className="pr-text">
-                        <p className="pr-title">{maskLabel(labelOf(credential), showEmails)}</p>
-                        <p className="pr-sub">
-                          {providerName(credential.provider ?? "unknown")}
-                          {created !== null && ` · added ${relative(created, now)}`}
-                          {` · ${requests.toLocaleString()} requests`}
-                          {(credential.failed ?? 0) > 0 && `, ${credential.failed} failed`}
-                        </p>
-                      </div>
-                      <State credential={credential} resting={resting} reading={reading} />
-                      {reading?.action?.url && (
-                        <SmallButton href={reading.action.url}>Verify account</SmallButton>
-                      )}
-                      {resting && (
-                        <SmallButton
-                          disabled={clearCooldown.isPending}
-                          onClick={() => clearCooldown.mutate(credential.auth_index)}
-                        >
-                          Use again now
-                        </SmallButton>
-                      )}
-                      {credential.disabled ? (
-                        <SmallButton
-                          disabled={setDisabled.isPending}
-                          onClick={() =>
-                            setDisabled.mutate({ name: credential.name, disabled: false })
-                          }
-                        >
-                          Resume
-                        </SmallButton>
-                      ) : pausing === credential.id ? (
-                        <>
-                          <SmallButton
-                            aria-label={`Confirm pausing ${maskLabel(labelOf(credential), showEmails)}`}
-                            disabled={setDisabled.isPending}
-                            onClick={() =>
-                              setDisabled.mutate({ name: credential.name, disabled: true })
-                            }
-                          >
-                            Confirm pause
-                          </SmallButton>
-                          <SmallButton onClick={() => setPausing(null)}>Cancel</SmallButton>
-                        </>
-                      ) : (
-                        <SmallButton onClick={() => setPausing(credential.id)}>Pause</SmallButton>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {pausing !== null && (
-              <p className="px-2.5 pt-2 text-xs text-ink-subtle">
-                A paused account takes no new requests until you resume it. Conversations running on
-                it move to another account.
-              </p>
-            )}
-          </section>
+        {providers.map((provider, index) => {
+          const group = files
+            .filter((file) => (file.provider ?? "unknown") === provider)
+            .toSorted((a, b) => labelOf(a).localeCompare(labelOf(b)));
+          return (
+            <section
+              key={provider}
+              className="card enter mb-4 p-6!"
+              style={{ "--i": 2 + index } as CSSProperties}
+              aria-labelledby={`${id}-${provider}`}
+            >
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <h2
+                  id={`${id}-${provider}`}
+                  className="flex items-center gap-2.5 text-[15px] font-semibold text-ink"
+                >
+                  <BrandIcon provider={provider} size={18} />
+                  {providerName(provider)}
+                  <span className="text-[13px] font-normal text-ink-subtle">
+                    {group.length} {group.length === 1 ? "account" : "accounts"}
+                  </span>
+                </h2>
+                <Link to="/" search={{ provider }} className="link-more no-underline">
+                  View quota
+                </Link>
+              </div>
+              <LimitsTable
+                provider={provider}
+                rows={group.map(rowFor)}
+                now={now}
+                heading="Account"
+              />
+            </section>
+          );
+        })}
+        {pausing !== null && (
+          <p className="mb-4 text-xs text-ink-subtle">
+            A paused account takes no new requests until you resume it. Conversations running on it
+            move to another account.
+          </p>
         )}
 
         <AddAccount headingId={`${id}-add`} onAdded={reload} />

@@ -1,5 +1,8 @@
 @import "tailwindcss";
 @import "./fonts.css";
+/* The block's stylesheet sits in the components layer, so a utility class on
+   an element always wins over the block's element resets and defaults. */
+@import "./components/block/analytics-dashboard.css" layer(components);
 
 @custom-variant dark (&:where(.dark, .dark *));
 

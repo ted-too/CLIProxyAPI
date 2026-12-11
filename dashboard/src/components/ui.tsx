@@ -4,7 +4,6 @@ import Gemini from "@thesvg/react/gemini";
 import Antigravity from "@thesvg/react/google-antigravity";
 import type { ComponentProps, CSSProperties, ReactNode } from "react";
 
-import { Digits, Sparkline } from "@/components/analytics-dashboard/ui";
 import { cn } from "@/lib/utils";
 
 const BRANDS = { claude: Claude, antigravity: Antigravity, codex: Codex, gemini: Gemini } as const;
@@ -88,58 +87,6 @@ export function Pill({
     <span className="pill" data-kind={kind} title={title}>
       {children}
     </span>
-  );
-}
-
-type KpiProps = {
-  label: string;
-  icon: ReactNode;
-  /** The figure. Numbers roll into place; words are shown as they are. */
-  value: string | number;
-  format?: (value: number) => string;
-  /** A short note beside the figure, such as what it is out of. */
-  note?: ReactNode;
-  /** Recent values, oldest first, drawn under the figure. */
-  spark?: number[];
-  sparkTone?: "good" | "bad";
-  index: number;
-  title?: string;
-};
-
-/** One figure in the row of cards at the top of a section. */
-export function Kpi({
-  label,
-  icon,
-  value,
-  format,
-  note,
-  spark,
-  sparkTone = "good",
-  index,
-  title,
-}: KpiProps) {
-  return (
-    <li className="stat enter" style={{ "--i": 2 + index * 0.4 } as CSSProperties} title={title}>
-      <span className="stat-label">
-        <span className="stat-icon inline-flex">{icon}</span>
-        {label}
-      </span>
-      <div className="stat-row">
-        {typeof value === "number" ? (
-          <Digits value={value} format={format} delay={200 + index * 70} className="stat-value" />
-        ) : (
-          <span className="stat-value">{value}</span>
-        )}
-        {note && (
-          <span className="truncate text-right text-xs leading-4 text-ink-subtle">{note}</span>
-        )}
-      </div>
-      {spark && spark.length > 1 ? (
-        <Sparkline data={spark} tone={sparkTone} />
-      ) : (
-        <div aria-hidden className="h-[34px]" />
-      )}
-    </li>
   );
 }
 

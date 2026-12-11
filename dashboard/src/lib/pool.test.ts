@@ -182,6 +182,8 @@ function account(
     reserve: 2,
     weekly: [],
     session: [],
+    windows: [],
+    provider: "claude",
     banked: [],
     allBanked: [],
     action: undefined,
@@ -265,12 +267,16 @@ describe("recorded series", () => {
       { t: NOW - 4 * HOUR, v: 50 },
       { t: NOW - 2 * HOUR, v: 0 },
     ];
-    const b = [{ t: NOW - 3 * HOUR, v: 20 }];
-    const { points, events } = poolSeries([a, b], NOW - 10 * HOUR, NOW);
+    // First read within the hour: taken to have held its value from the start.
+    const b = [{ t: NOW - 3.5 * HOUR, v: 20 }];
+    // Added to the hub later: it joins when it was first read.
+    const c = [{ t: NOW - HOUR, v: 10 }];
+    const { points, events } = poolSeries([a, b, c], NOW - 10 * HOUR, NOW);
     expect(points).toEqual([
-      { t: NOW - 4 * HOUR, remaining: 50, capacity: 100 },
-      { t: NOW - 3 * HOUR, remaining: 130, capacity: 200 },
+      { t: NOW - 4 * HOUR, remaining: 130, capacity: 200 },
+      { t: NOW - 3.5 * HOUR, remaining: 130, capacity: 200 },
       { t: NOW - 2 * HOUR, remaining: 180, capacity: 200 },
+      { t: NOW - HOUR, remaining: 270, capacity: 300 },
     ]);
     expect(events).toEqual([{ t: NOW - 2 * HOUR, gain: 50 }]);
     // A range that opens mid-history starts from what was known then.
@@ -363,6 +369,8 @@ describe("projection", () => {
     expect(projection.accounts["a"]?.find((vertex) => vertex.t === NOW + HOUR)?.v).toBeCloseTo(2);
     expect(projection.accounts["b"]?.find((vertex) => vertex.t === NOW + HOUR)?.v).toBeCloseTo(3);
     expect(projection.firstEmpty).not.toBeNull();
+    // Room above the reserves (8% and 3%) lasts just over an hour at 10% an hour.
+    expect((projection.reserveReached ?? 0) - NOW).toBe(HOUR);
     expect(projection.poolEmpty).not.toBeNull();
     expect((projection.poolEmpty ?? 0) - NOW).toBeLessThanOrEqual(2 * HOUR);
     expect(projection.line.at(-1)?.v).toBeCloseTo(0);

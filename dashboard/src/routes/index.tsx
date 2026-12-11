@@ -1,17 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
-import { useMemo, type CSSProperties } from "react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
 
 import { Segmented } from "@/components/analytics-dashboard/ui";
+import { PageHeader } from "@/components/page-header";
+import { ProviderTabs } from "@/components/provider-tabs";
 import { ProviderSection, type QuotaView } from "@/components/quota/provider-section";
 import { Shell } from "@/components/shell";
-import { BrandAvatar, Empty, Pill } from "@/components/ui";
-import { formatDate, maskLabel, parseTime, providerName, when } from "@/lib/format";
+import { Empty } from "@/components/ui";
+import { formatDate, parseTime, relative } from "@/lib/format";
 import { historyByAccount, providersOf } from "@/lib/pool";
-import { historyQuery, useQuota, useRefreshQuota } from "@/lib/queries";
+import { credentialsQuery, historyQuery, useQuota, useRefreshQuota } from "@/lib/queries";
 import { useSession } from "@/lib/session";
-import type { Recommendation } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 
 const DAY = 86_400_000;
@@ -20,11 +21,16 @@ const DAYS_BACK = 3;
 const DAYS_SHOWN = 14;
 const MAX_HISTORY_DAYS = 35;
 
+const VIEWS: { id: QuotaView; label: string }[] = [
+  { id: "pool", label: "Pool" },
+  { id: "accounts", label: "By account" },
+  { id: "drain", label: "Drain rate" },
+];
 const BURN_HOURS = ["1", "3", "6"] as const;
 const FUTURES = [
-  { id: "0", label: "None" },
-  { id: "0.5", label: "Half" },
-  { id: "1", label: "Same" },
+  { id: "0", label: "No more use" },
+  { id: "0.5", label: "Half of now" },
+  { id: "1", label: "Same as now" },
   { id: "2", label: "Double" },
 ];
 
@@ -33,7 +39,6 @@ type Search = {
   view?: QuotaView;
   burn?: (typeof BURN_HOURS)[number];
   future?: string;
-  accounts?: boolean;
   /** Weeks the range is moved from today; negative looks back. */
   week?: number;
 };
@@ -41,14 +46,15 @@ type Search = {
 export const Route = createFileRoute("/")({
   validateSearch: (search: Record<string, unknown>): Search => ({
     ...(typeof search["provider"] === "string" ? { provider: search["provider"] } : {}),
-    ...(search["view"] === "drain" ? { view: "drain" as const } : {}),
+    ...(search["view"] === "accounts" || search["view"] === "drain"
+      ? { view: search["view"] }
+      : {}),
     ...(BURN_HOURS.includes(search["burn"] as (typeof BURN_HOURS)[number]) && search["burn"] !== "3"
       ? { burn: search["burn"] as (typeof BURN_HOURS)[number] }
       : {}),
     ...(FUTURES.some((option) => option.id === search["future"]) && search["future"] !== "1"
       ? { future: search["future"] as string }
       : {}),
-    ...(search["accounts"] === true ? { accounts: true } : {}),
     ...(typeof search["week"] === "number" &&
     Number.isInteger(search["week"]) &&
     search["week"] !== 0
@@ -64,12 +70,15 @@ function startOfDay(ms: number): number {
   return date.getTime();
 }
 
-const ADVICE_TITLES: Record<Recommendation["action"], string> = {
-  redeem_now: "Redeem a banked reset now",
-  redeem_before_expiry: "Redeem a banked reset before it expires",
-  let_expire: "A banked reset can be left to expire",
-  hold: "Keep this banked reset",
-};
+/** A control with its label, kept together when the row wraps. */
+function Control({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-2 whitespace-nowrap">
+      <span className="text-[13px] text-ink-subtle">{label}</span>
+      {children}
+    </span>
+  );
+}
 
 function QuotaPage() {
   const search = Route.useSearch();
@@ -79,7 +88,7 @@ function QuotaPage() {
   const { showEmails } = useSession();
   const now = useNow();
 
-  const view = search.view ?? "remaining";
+  const view = search.view ?? "pool";
   const burn = search.burn ?? "3";
   const future = search.future ?? "1";
   const week = Math.max(-4, Math.min(4, search.week ?? 0));
@@ -92,8 +101,13 @@ function QuotaPage() {
 
   const quota = useQuota();
   const history = useQuery(historyQuery(historyDays));
+  const credentials = useQuery(credentialsQuery);
   const refresh = useRefreshQuota();
   const byAccount = useMemo(() => historyByAccount(history.data?.accounts), [history.data]);
+  const states = useMemo(
+    () => new Map((credentials.data?.files ?? []).map((file) => [file.auth_index, file])),
+    [credentials.data],
+  );
 
   const report = quota.data;
   const providers = useMemo(() => (report ? providersOf(report) : []), [report]);
@@ -102,94 +116,87 @@ function QuotaPage() {
       ? search.provider
       : "all";
   const shown = providers.filter((group) => filter === "all" || group.provider === filter);
-  const advice = (report?.recommendations ?? []).filter((item) => item.action !== "hold");
+  const lastRead = Math.max(
+    0,
+    ...(report?.accounts ?? []).map((account) => parseTime(account.usage_at) ?? 0),
+  );
 
   return (
-    <Shell
-      title="Quota"
-      actions={
-        <button
-          type="button"
-          className="btn btn-primary press"
-          disabled={refresh.isPending}
-          onClick={() => refresh.mutate()}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <RefreshCw
-              aria-hidden
-              size={14}
-              className={refresh.isPending ? "animate-spin" : undefined}
-            />
-            {refresh.isPending ? "Reading…" : "Refresh"}
-          </span>
-        </button>
-      }
-    >
+    <Shell title="Quota">
       <div className="page-content">
-        <header className="page-head enter" style={{ "--i": 1 } as CSSProperties}>
-          <div className="page-head-text">
-            <h1 className="page-title">Quota</h1>
-            <p className="page-sub">
-              {formatDate(from)} – {formatDate(to - DAY)}
-              {report && ` · routing: ${report.strategy}`}
-            </p>
-          </div>
-          {providers.length > 1 && (
-            <Segmented
-              label="Provider"
-              value={filter}
-              onChange={(value) =>
-                void navigate({
-                  search: ({ provider: _provider, ...rest }) =>
-                    value === "all" ? rest : { ...rest, provider: value },
-                  replace: true,
-                })
-              }
-              options={[
-                { id: "all", label: "All" },
-                ...providers.map((group) => ({
-                  id: group.provider,
-                  label: providerName(group.provider),
-                })),
-              ]}
-            />
-          )}
-        </header>
+        <PageHeader
+          title="Quota"
+          sub={
+            report
+              ? `${report.accounts.length} accounts · routing ${report.strategy}${lastRead > 0 ? ` · last read ${relative(lastRead, now)}` : ""}`
+              : "Weekly allowance across your accounts"
+          }
+          actions={
+            <button
+              type="button"
+              className="btn press"
+              disabled={refresh.isPending}
+              onClick={() => refresh.mutate()}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <RefreshCw
+                  aria-hidden
+                  size={14}
+                  className={refresh.isPending ? "animate-spin" : undefined}
+                />
+                {refresh.isPending ? "Reading…" : "Refresh all"}
+              </span>
+            </button>
+          }
+        />
 
-        <div className="toolbar enter flex-wrap" style={{ "--i": 1.5 } as CSSProperties}>
+        <div className="enter mb-3" style={{ "--i": 1.3 } as CSSProperties}>
+          <ProviderTabs
+            providers={providers.map((group) => ({
+              provider: group.provider,
+              count: group.accounts.length,
+            }))}
+            value={filter}
+            onChange={(value) =>
+              void navigate({
+                search: ({ provider: _provider, ...rest }) =>
+                  value === "all" ? rest : { ...rest, provider: value },
+                replace: true,
+              })
+            }
+          />
+        </div>
+
+        <div
+          className="enter mb-4 flex flex-wrap items-center gap-x-5 gap-y-2"
+          style={{ "--i": 1.5 } as CSSProperties}
+        >
           <Segmented
             label="What the chart shows"
             value={view}
             onChange={(value) => set({ view: value })}
-            options={[
-              { id: "remaining", label: "Remaining" },
-              { id: "drain", label: "Drain rate" },
-            ]}
+            options={VIEWS}
           />
-          <span className="pl-2 text-[13px] text-ink-subtle">Burn over</span>
-          <Segmented
-            label="Hours the burn rate is measured over"
-            value={burn}
-            onChange={(value) => set({ burn: value })}
-            options={BURN_HOURS.map((hours) => ({ id: hours, label: `${hours}h` }))}
-          />
-          <span className="pl-2 text-[13px] text-ink-subtle">Future use</span>
-          <Segmented
-            label="Future use, compared with now"
-            value={future}
-            onChange={(value) => set({ future: value })}
-            options={FUTURES}
-          />
-          <button
-            type="button"
-            className="btn press"
-            aria-pressed={search.accounts === true}
-            disabled={view === "drain"}
-            onClick={() => set({ accounts: !search.accounts })}
-          >
-            {search.accounts ? "Per account: on" : "Per account"}
-          </button>
-          <span className="ml-auto flex items-center gap-1">
+          <Control label="Burn over">
+            <Segmented
+              label="Hours the burn rate is measured over"
+              value={burn}
+              onChange={(value) => set({ burn: value })}
+              options={BURN_HOURS.map((hours) => ({ id: hours, label: `${hours}h` }))}
+            />
+          </Control>
+          <Control label="Future use">
+            <Segmented
+              label="Future use, compared with now"
+              value={future}
+              onChange={(value) => set({ future: value })}
+              options={FUTURES}
+            />
+          </Control>
+          <span className="ml-auto inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="pr-2 text-[13px] tabular-nums text-ink-subtle">
+              {formatDate(from)} – {formatDate(to - DAY)}
+            </span>
             <button
               type="button"
               className="icon-btn press"
@@ -227,36 +234,6 @@ function QuotaPage() {
             Refresh failed: {refresh.error.message}
           </p>
         )}
-
-        {report && advice.length > 0 && (
-          <section
-            className="block enter"
-            style={{ "--i": 2 } as CSSProperties}
-            aria-label="Banked reset advice"
-          >
-            <ul className="pr-list">
-              {advice.map((item) => {
-                const redeemBy = parseTime(item.redeem_by);
-                return (
-                  <li key={`${item.auth_index}:${item.reset_id}`} className="pr-row">
-                    <BrandAvatar provider={item.provider} />
-                    <div className="pr-text">
-                      <p className="pr-title">{ADVICE_TITLES[item.action]}</p>
-                      <p className="pr-sub">
-                        {maskLabel(item.label, showEmails)} · {item.message}
-                        {redeemBy !== null && ` Redeem by ${when(redeemBy, now)}.`}
-                      </p>
-                    </div>
-                    <Pill tone={item.urgency === "urgent" ? "bad" : "warning"}>
-                      {item.urgency === "urgent" ? "Urgent" : "Soon"}
-                    </Pill>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        )}
-
         {report && shown.length === 0 && (
           <Empty title="No accounts report quota yet">
             Add an account, or wait for the first request to pass through the hub.
@@ -276,13 +253,13 @@ function QuotaPage() {
                 index={index}
                 report={report}
                 history={byAccount}
+                credentials={states}
                 provider={group.provider}
                 now={now}
                 showEmails={showEmails}
                 view={view}
                 burnHours={Number(burn)}
                 future={Number(future)}
-                perAccount={search.accounts === true}
                 from={from}
                 to={to}
               />
@@ -290,11 +267,12 @@ function QuotaPage() {
         </div>
 
         {report && (
-          <p className="pb-2 pt-4 text-xs leading-5 text-ink-subtle">
-            The hub reads a provider when a conversation uses an account or when you open this page,
-            at most every {Math.round(report.min_refresh_interval_seconds / 60)} minutes per
-            account, and never while idle. Projections assume a steady burn rate and leave banked
-            resets unredeemed.
+          <p className="pb-2 pt-2 text-xs leading-5 text-ink-subtle">
+            Each account's weekly limit counts as 100%. The hub reads a provider when a conversation
+            uses an account or when you open this page, at most every{" "}
+            {Math.round(report.min_refresh_interval_seconds / 60)} minutes per account, and never
+            while idle. Projections assume a steady burn rate, follow the routing order, and leave
+            banked resets and 5-hour limits out.
           </p>
         )}
       </div>

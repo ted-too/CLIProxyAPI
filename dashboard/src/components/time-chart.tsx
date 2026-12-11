@@ -53,6 +53,10 @@ type TimeChartProps = {
   events?: PoolEvent[];
   markers?: ChartMarker[];
   height?: number;
+  /** A short strip with no labels of its own, for stacking one per account. */
+  compact?: boolean;
+  /** In a compact strip, whether to draw the day labels under it. */
+  axis?: boolean;
 };
 
 function useWidth() {
@@ -122,12 +126,15 @@ export function TimeChart({
   events = NO_EVENTS,
   markers = NO_MARKERS,
   height = 320,
+  compact = false,
+  axis = true,
 }: TimeChartProps) {
   const [ref, width] = useWidth();
   const [hover, setHover] = useState<number | null>(null);
   const clipId = useId();
-  const innerWidth = Math.max(0, width - MARGIN.left - MARGIN.right);
-  const innerHeight = height - MARGIN.top - MARGIN.bottom;
+  const margin = compact ? { top: 6, right: 16, bottom: axis ? 26 : 6, left: 48 } : MARGIN;
+  const innerWidth = Math.max(0, width - margin.left - margin.right);
+  const innerHeight = height - margin.top - margin.bottom;
   const x = useMemo(
     () => scaleLinear().domain([from, to]).range([0, innerWidth]),
     [from, to, innerWidth],
@@ -182,26 +189,46 @@ export function TimeChart({
   const lead = series[0];
   const showArea = series.length === 1;
 
-  const eventLabels = useMemo(() => {
-    if (!lead) return [];
-    const placed: { x: number; y: number; text: string }[] = [];
+  const jumps = useMemo(() => {
+    if (!lead || compact) return [];
+    const out: { x: number; top: number; bottom: number; gain: number; projected: boolean }[] = [];
     for (const event of events.toSorted((a, b) => a.t - b.t)) {
-      if (event.t < from || event.t > to || event.gain < 0.5) continue;
-      const value = valueOf(lead, event.t, now);
-      if (value === null) continue;
-      const lx = x(event.t);
-      let ly = y(Math.min(value, yMax)) - 8;
-      // Labels that would touch are lifted clear of each other rather than dropped.
-      while (placed.some((other) => Math.abs(other.x - lx) < 44 && Math.abs(other.y - ly) < 13))
-        ly -= 13;
-      placed.push({
-        x: lx,
-        y: Math.max(ly, -MARGIN.top + 22),
-        text: `+${Math.round(event.gain)}%`,
+      if (event.t < from || event.t > to) continue;
+      const after = valueOf(lead, event.t, now);
+      if (after === null) continue;
+      const top = Math.min(after, yMax);
+      out.push({
+        x: x(event.t),
+        top: y(top),
+        bottom: y(Math.max(0, top - event.gain)),
+        gain: event.gain,
+        projected: event.t > now,
       });
     }
-    return placed;
-  }, [events, lead, from, to, now, x, y, yMax]);
+    return out;
+  }, [events, lead, compact, from, to, now, x, y, yMax]);
+
+  // A refill is labelled above its step. Refills too close to tell apart share
+  // one label with their sum; small ones are left to the hover readout.
+  const eventLabels = useMemo(() => {
+    const placed: { x: number; y: number; gain: number }[] = [];
+    for (const jump of jumps) {
+      const last = placed.at(-1);
+      if (last && jump.x - last.x < 52) {
+        last.gain += jump.gain;
+        last.y = Math.min(last.y, jump.top - 8);
+        continue;
+      }
+      placed.push({ x: jump.x, y: jump.top - 8, gain: jump.gain });
+    }
+    return placed
+      .filter((label) => label.gain >= 5)
+      .map((label) => ({
+        x: Math.min(label.x, innerWidth - 16),
+        y: Math.max(label.y, -margin.top + 22),
+        text: `+${Math.round(label.gain)}%`,
+      }));
+  }, [jumps, innerWidth, margin.top]);
 
   const readout = useMemo(() => {
     if (hover === null) return null;
@@ -232,7 +259,7 @@ export function TimeChart({
     );
   };
 
-  const yTicks = [0, yMax / 2, yMax];
+  const yTicks = compact ? [0, yMax] : [0, yMax / 2, yMax];
   const hoverX = readout ? x(readout.t) : 0;
 
   return (
@@ -249,13 +276,13 @@ export function TimeChart({
             <clipPath id={clipId}>
               <rect
                 x={0}
-                y={-MARGIN.top}
+                y={-margin.top}
                 width={innerWidth}
-                height={innerHeight + MARGIN.top + 1}
+                height={innerHeight + margin.top + 1}
               />
             </clipPath>
           </defs>
-          <g transform={`translate(${MARGIN.left},${MARGIN.top})`}>
+          <g transform={`translate(${margin.left},${margin.top})`}>
             {days.map((day) => (
               <line
                 key={day}
@@ -277,20 +304,28 @@ export function TimeChart({
                   stroke="var(--hub-grid)"
                   strokeWidth={1}
                 />
-                <text
-                  x={-10}
-                  y={y(tick)}
-                  dy="0.32em"
-                  textAnchor="end"
-                  className="fill-ink-subtle text-[11px] tabular-nums"
-                >
-                  {formatValue(tick)}
-                </text>
+                {!compact && (
+                  <text
+                    x={-10}
+                    y={y(tick)}
+                    dy="0.32em"
+                    textAnchor="end"
+                    className="fill-ink-subtle text-[11px] tabular-nums"
+                  >
+                    {formatValue(tick)}
+                  </text>
+                )}
               </g>
             ))}
             {days.map((day, index) => {
               const center = x(day + 12 * HOUR);
-              if (index % labelEvery !== 0 || center < 12 || center > innerWidth - 12) return null;
+              if (
+                (compact && !axis) ||
+                index % labelEvery !== 0 ||
+                center < 12 ||
+                center > innerWidth - 12
+              )
+                return null;
               return (
                 <text
                   key={day}
@@ -330,6 +365,23 @@ export function TimeChart({
               ))}
             </g>
 
+            {jumps
+
+              .filter((jump) => jump.projected)
+
+              .map((jump) => (
+                <line
+                  key={jump.x}
+                  x1={jump.x}
+                  x2={jump.x}
+                  y1={jump.top}
+                  y2={jump.bottom}
+                  stroke={lead?.color}
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                />
+              ))}
+
             {eventLabels.map((label) => (
               <text
                 key={`${label.x}:${label.y}`}
@@ -353,9 +405,16 @@ export function TimeChart({
                   stroke="var(--hub-border-strong)"
                   strokeWidth={1}
                 />
-                <text x={x(now)} y={-14} textAnchor="middle" className="fill-ink-muted text-[11px]">
-                  Now
-                </text>
+                {!compact && (
+                  <text
+                    x={x(now)}
+                    y={-14}
+                    textAnchor="middle"
+                    className="fill-ink-muted text-[11px]"
+                  >
+                    Now
+                  </text>
+                )}
                 {series.map((item) => {
                   const value = stepValue(item.recorded, now);
                   if (value === null) return null;
@@ -377,7 +436,7 @@ export function TimeChart({
             {markers.map((marker) => {
               if (marker.t < from || marker.t > to) return null;
               const mx = x(marker.t);
-              const anchor = mx > innerWidth - 90 ? "end" : mx < 90 ? "start" : "middle";
+              const flip = mx > innerWidth - 150;
               return (
                 <g key={marker.label}>
                   <circle
@@ -389,9 +448,9 @@ export function TimeChart({
                     strokeWidth={2}
                   />
                   <text
-                    x={mx}
-                    y={y(marker.v) - 14}
-                    textAnchor={anchor}
+                    x={flip ? mx - 10 : mx + 10}
+                    y={y(marker.v) - 9}
+                    textAnchor={flip ? "end" : "start"}
                     style={HALO}
                     className="fill-ink text-[12px] font-medium"
                   >
@@ -452,8 +511,8 @@ export function TimeChart({
           className="pointer-events-none absolute top-0 z-10 max-w-64 rounded-lg border border-line-strong bg-control px-2.5 py-1.5 text-[13px] leading-5 text-ink shadow-lg"
           style={
             hoverX > innerWidth / 2
-              ? { right: width - MARGIN.left - hoverX + 10, top: MARGIN.top }
-              : { left: MARGIN.left + hoverX + 10, top: MARGIN.top }
+              ? { right: width - margin.left - hoverX + 10, top: margin.top }
+              : { left: margin.left + hoverX + 10, top: margin.top }
           }
         >
           <div className="whitespace-nowrap text-ink-muted">

@@ -1,7 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 
-import "@/components/block/analytics-dashboard.css";
 import { useTheme } from "@/components/shell";
 import { api } from "@/lib/api";
 import { updateSession } from "@/lib/session";

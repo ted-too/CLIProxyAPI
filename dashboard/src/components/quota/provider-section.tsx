@@ -1,17 +1,20 @@
-import { Flame, Gauge, Hourglass, RotateCcw } from "lucide-react";
-import { useId, useMemo, useState, type CSSProperties } from "react";
+import { Link } from "@tanstack/react-router";
+import { Clock3 } from "lucide-react";
+import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
-import { Segmented } from "@/components/analytics-dashboard/ui";
+import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
+import { LimitsTable, familyName, limitName, type LimitsRow } from "@/components/limits";
 import {
   ChartLegend,
   TimeChart,
   type ChartMarker,
   type ChartSeries,
 } from "@/components/time-chart";
-import { BrandIcon, Kpi, Pill, SmallButton, providerColor } from "@/components/ui";
+import { BrandIcon, Pill, SmallButton, providerColor } from "@/components/ui";
 import {
   duration,
   formatDate,
+  formatMoment,
   maskLabel,
   parseTime,
   percent,
@@ -33,41 +36,38 @@ import {
   type Step,
   type Vertex,
 } from "@/lib/pool";
-import type { AccountHistory, BankedReset, QuotaReport } from "@/lib/types";
+import type {
+  AccountHistory,
+  BankedReset,
+  Credential,
+  QuotaReport,
+  Recommendation,
+} from "@/lib/types";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-/** Figures such as "first empty" look this far ahead, however little of it the chart shows. */
+/** Figures such as "pool empty" look this far ahead, however little of it the chart shows. */
 const OUTLOOK = 14 * DAY;
 const SERIES_COLORS = Array.from({ length: 8 }, (_, index) => `var(--series-${index + 1})`);
 
-export type QuotaView = "remaining" | "drain";
+export type QuotaView = "pool" | "accounts" | "drain";
 
-export type QuotaControls = {
-  view: QuotaView;
-  burnHours: number;
-  /** Multiplies today's burn rate for the projection. */
-  future: number;
-  perAccount: boolean;
-  from: number;
-  to: number;
-};
-
-type ProviderSectionProps = QuotaControls & {
+type ProviderSectionProps = {
   report: QuotaReport;
   history: Map<string, AccountHistory>;
+  /** The hub's own state for each account, by auth index. */
+  credentials: Map<string, Credential>;
   provider: string;
   now: number;
   showEmails: boolean;
   index: number;
+  view: QuotaView;
+  burnHours: number;
+  /** Multiplies today's burn rate for the projection. */
+  future: number;
+  from: number;
+  to: number;
 };
-
-function familyLabel(family: Family): string {
-  if (family.models.length === 0) return "All models";
-  return family.models
-    .map((name) => (name === "gpt" ? "GPT" : name.charAt(0).toUpperCase() + name.slice(1)))
-    .join(" and ");
-}
 
 /** A step series from `from` on, opening with the value it held then. */
 function remainingFrom(steps: Step[], from: number): Vertex[] {
@@ -85,29 +85,47 @@ function niceCeiling(value: number): number {
   return 10 * magnitude;
 }
 
-/** At most `count` evenly spaced values, for the small line under a figure. */
-function sample(values: number[], count = 28): number[] {
-  if (values.length <= count) return values;
-  return Array.from(
-    { length: count },
-    (_, index) => values[Math.round((index * (values.length - 1)) / (count - 1))] as number,
+const ADVICE_TITLES: Record<Recommendation["action"], string> = {
+  redeem_now: "Redeem a banked reset now",
+  redeem_before_expiry: "Redeem a banked reset before it expires",
+  let_expire: "A banked reset can be left to expire",
+  hold: "Keep this banked reset",
+};
+
+function Stat({
+  label,
+  title,
+  children,
+  detail,
+}: {
+  label: string;
+  title: string;
+  children: ReactNode;
+  detail?: ReactNode;
+}) {
+  return (
+    <div className="min-w-0" title={title}>
+      <dt className="text-xs text-ink-subtle">{label}</dt>
+      <dd className="mt-0.5 text-[15px] font-medium leading-6 text-ink">{children}</dd>
+      {detail && <dd className="truncate text-xs leading-4 text-ink-muted">{detail}</dd>}
+    </div>
   );
 }
 
-/** One provider's pool for one model family: where it stands, how it got there, where it is heading. */
+/** One provider's pool for one group of models: where it stands, how it got there, where it is heading. */
 export function ProviderSection({
   report,
   history,
+  credentials,
   provider,
   now,
   showEmails,
+  index,
   view,
   burnHours,
   future,
-  perAccount,
   from,
   to,
-  index,
 }: ProviderSectionProps) {
   const id = useId();
   const families = useMemo(() => familiesOf(report, provider), [report, provider]);
@@ -119,7 +137,10 @@ export function ProviderSection({
     const listed = poolAccounts(report, provider, family, now);
     // An account the hub has no weekly reading for cannot be counted on, so
     // it is listed but left out of the pool.
-    const accounts = listed.filter((account) => account.weekly.length > 0);
+    const accounts = listed.filter(
+      (account) =>
+        account.weekly.length > 0 && credentials.get(account.authIndex)?.disabled !== true,
+    );
     const series = accounts.map((account) =>
       accountSeries(history.get(account.authIndex), account, family, now),
     );
@@ -129,7 +150,7 @@ export function ProviderSection({
     const projection = project(accounts, rate, now, Math.max(to, now + OUTLOOK));
     const drain = drainSeries(series, from, Math.min(now, to));
     return { listed, accounts, series, pool, burn, rate, projection, drain };
-  }, [report, provider, family, now, history, from, to, burnHours, future]);
+  }, [report, provider, family, now, history, credentials, from, to, burnHours, future]);
 
   const { listed, accounts, series, pool, burn, rate, projection, drain } = model;
   const capacity = accounts.length * 100;
@@ -137,8 +158,8 @@ export function ProviderSection({
   const color = providerColor(provider);
   const name = (account: PoolAccount | undefined) =>
     account ? maskLabel(account.label, showEmails) : "";
-  const byIndex = (authIndex: string) =>
-    accounts.find((account) => account.authIndex === authIndex);
+  const byIndex = (authIndex: string) => listed.find((account) => account.authIndex === authIndex);
+  const scope = familyName(family.models, provider);
 
   // An account keeps its color whatever its rank: colors follow the address.
   const colorOf = useMemo(() => {
@@ -147,90 +168,156 @@ export function ProviderSection({
       SERIES_COLORS[ordered.indexOf(authIndex) % SERIES_COLORS.length] as string;
   }, [accounts]);
 
-  let chart: {
-    title: string;
-    heading: string;
-    series: ChartSeries[];
-    yMax: number;
-    unit: string;
-    format: (value: number) => string;
-    markers: ChartMarker[];
+  const poolSeriesForChart: ChartSeries = {
+    id: "pool",
+    label: "Pool",
+    color,
+    recorded: pool.points.map((point) => ({ t: point.t, v: point.remaining })),
+    projected: projection.line,
   };
-  if (view === "drain") {
-    chart = {
-      heading: "Used per hour",
-      title: `${providerName(provider)} pool, percent used per hour`,
-      series: [
-        {
-          id: "pool",
-          label: "Pool",
-          color,
-          recorded: drain,
-          projected: [
-            { t: now, v: rate },
-            { t: to, v: rate },
-          ],
-        },
-      ],
-      yMax: niceCeiling(Math.max(rate, ...drain.map((bin) => bin.v))),
-      unit: "per hour",
-      format: (value) => percent(value),
-      markers: [],
-    };
-  } else if (perAccount) {
-    chart = {
-      heading: "Weekly allowance left, by account",
-      title: `${providerName(provider)} accounts, percent of weekly limit left`,
-      series: accounts.map((account, position) => ({
-        id: account.authIndex,
-        label: name(account),
-        color: colorOf(account.authIndex),
-        recorded: remainingFrom(series[position] ?? [], from),
-        projected: projection.accounts[account.authIndex] ?? [],
-      })),
-      yMax: 100,
-      unit: "left",
-      format: (value) => percent(value, 0),
-      markers: [],
-    };
-  } else {
-    chart = {
-      heading: "Weekly allowance left",
-      title: `${providerName(provider)} pool, percent of weekly limits left`,
-      series: [
-        {
-          id: "pool",
-          label: "Pool",
-          color,
-          recorded: pool.points.map((point) => ({ t: point.t, v: point.remaining })),
-          projected: projection.line,
-        },
-      ],
-      yMax: Math.max(capacity, 100),
-      unit: "left",
-      format: (value) => percent(value, 0),
-      markers:
-        projection.poolEmpty === null
-          ? []
-          : [{ t: projection.poolEmpty, v: 0, label: `Empty ${when(projection.poolEmpty, now)}` }],
-    };
-  }
+  const markers: ChartMarker[] =
+    projection.poolEmpty === null
+      ? []
+      : [{ t: projection.poolEmpty, v: 0, label: `Empty ${when(projection.poolEmpty, now)}` }];
+
+  // Limits that are used up or inside their reserve, and when each comes back.
+  const comingBack = listed
+    .flatMap((account) =>
+      account.windows.flatMap((window) => {
+        const reset = parseTime(window.resets_at);
+        const left = 100 - window.used_percent;
+        if (reset === null || reset <= now || left > (window.reserve_percent ?? 0)) return [];
+        return [
+          {
+            key: `${account.authIndex}:${window.id}`,
+            t: reset,
+            account,
+            limit: limitName(window, provider),
+          },
+        ];
+      }),
+    )
+    .toSorted((a, b) => a.t - b.t)
+    .slice(0, 4);
 
   const outlookEnd = formatDate(now + OUTLOOK);
-  const unreadable = listed.length - accounts.length;
-  const firstEmpty = projection.firstEmpty;
+  const notYet = burn.known ? `Not by ${outlookEnd}` : "Measuring";
+  const paused = listed.filter((account) => credentials.get(account.authIndex)?.disabled === true);
+  const pausedLeft = paused.reduce(
+    (sum, account) => sum + (account.weekly.length > 0 ? 100 - account.used : 0),
+    0,
+  );
+  const unreadable = listed.filter((account) => account.weekly.length === 0).length;
   const needsVerifying = listed.filter(
     (account) => account.weekly.length === 0 && account.action?.kind === "verify_account",
   ).length;
+  const firstUp = accounts.find((account) => account.rank?.rank === 1 && !account.rank.blocked);
+  const advice = report.recommendations.filter(
+    (item) => item.provider === provider && item.action !== "hold",
+  );
+
+  const rows: LimitsRow[] = listed.map((account) => {
+    const readable = account.windows.length > 0;
+    const basis = account.rank?.basis;
+    const state = credentials.get(account.authIndex);
+    const live = account.windows.filter((window) => {
+      const reset = parseTime(window.resets_at);
+      return reset === null || reset > now;
+    });
+    const usedUp = live.filter((window) => window.used_percent >= 100);
+    // The limit with the least left, when it is low enough to matter soon.
+    const tightest = live
+      .filter((window) => window.used_percent < 100 && window.used_percent >= 75)
+      .toSorted((a, b) => b.used_percent - a.used_percent)[0];
+    const tightestReset = tightest ? parseTime(tightest.resets_at) : null;
+    return {
+      key: account.authIndex,
+      windows: account.windows,
+      note: account.action?.message ?? account.error ?? "The hub has not read this account yet.",
+      lead: (
+        <div className="flex min-w-0 items-start gap-3">
+          <span
+            aria-hidden
+            className="w-4 shrink-0 pt-0.5 text-right text-[13px] tabular-nums text-ink-subtle"
+          >
+            {state?.disabled ? "–" : (account.rank?.rank ?? "–")}
+          </span>
+          <div className="min-w-0">
+            <Link
+              to="/accounts"
+              search={{ focus: account.authIndex }}
+              className="flex items-center gap-2 text-sm font-medium text-ink no-underline hover:underline"
+            >
+              {view === "accounts" && readable && (
+                <span
+                  aria-hidden
+                  className="h-0.5 w-3 shrink-0 rounded-full"
+                  style={{ background: colorOf(account.authIndex) }}
+                />
+              )}
+              <span className="truncate">{name(account)}</span>
+            </Link>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {state?.disabled && <Pill tone="neutral">Paused</Pill>}
+              {!state?.disabled && firstUp?.authIndex === account.authIndex && (
+                <Pill tone="info">Next conversation</Pill>
+              )}
+              {usedUp.map((window) => (
+                <Pill key={window.id} tone="bad">
+                  {limitName(window, provider)} used up
+                </Pill>
+              ))}
+              {basis === "near_limit" && (
+                <Pill
+                  tone="warning"
+                  title="Inside its reserve: only used when no other account has room."
+                >
+                  In reserve
+                </Pill>
+              )}
+              {!readable && account.action?.kind === "verify_account" && (
+                <>
+                  <Pill tone="warning">Needs verification</Pill>
+                  {account.action.url && (
+                    <SmallButton href={account.action.url}>Verify account</SmallButton>
+                  )}
+                </>
+              )}
+              {account.allBanked.map((reset) => (
+                <BankedBadge key={reset.id} reset={reset} />
+              ))}
+              {readable && account.usageAt !== null && (
+                <span className="text-[11px] text-ink-subtle">
+                  read {relative(account.usageAt, now)}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 text-[11px] text-ink-subtle">
+              {tightest && (
+                <>
+                  Tightest: {limitName(tightest, provider).toLowerCase()},{" "}
+                  {percent(100 - tightest.used_percent, 0)} left
+                  {tightestReset !== null && ` · back ${formatMoment(tightestReset)}`}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      ),
+    };
+  });
 
   return (
     <section
-      className="block enter"
+      className="card enter mb-4 p-6!"
       style={{ "--i": 2 + index } as CSSProperties}
       aria-labelledby={`${id}-title`}
     >
-      <div className="block-head">
-        <h2 id={`${id}-title`} className="block-title flex items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2
+          id={`${id}-title`}
+          className="flex items-center gap-2.5 text-[15px] font-semibold text-ink"
+        >
           <BrandIcon provider={provider} size={18} />
           {providerName(provider)}
           <span className="text-[13px] font-normal text-ink-subtle">
@@ -241,231 +328,233 @@ export function ProviderSection({
         </h2>
         {families.length > 1 && (
           <Segmented
-            label="Model group"
+            label="Which models' allowance"
             value={family.key}
             onChange={setFamilyKey}
             options={families.map((candidate) => ({
               id: candidate.key,
-              label: familyLabel(candidate),
+              label: familyName(candidate.models, provider),
             }))}
           />
         )}
       </div>
 
-      <ul className="stats" aria-label={`${providerName(provider)} key figures`}>
-        <Kpi
-          index={0}
-          label="Left this week"
-          icon={<Gauge size={16} strokeWidth={1.7} />}
-          value={Math.round(remaining)}
-          format={(value) => `${Math.round(value)}%`}
-          note={`of ${capacity}%`}
-          spark={sample(pool.points.map((point) => point.remaining))}
-          sparkTone={remaining < capacity * 0.15 ? "bad" : "good"}
-          title="What the accounts have left between them, each account's weekly limit counting as 100%."
-        />
-        <Kpi
-          index={1}
-          label="Burn rate"
-          icon={<Flame size={16} strokeWidth={1.7} />}
-          value={burn.known ? `${percent(burn.perHour, 1)}/h` : "Measuring"}
-          note={
-            burn.known
-              ? `last ${burn.spanMs < burnHours * HOUR - 5 * 60_000 ? duration(burn.spanMs) : `${burnHours}h`}`
-              : "needs an hour of history"
-          }
-          spark={sample(drain.map((bin) => bin.v))}
-          title="Percent of one account's weekly limit used per hour, across the pool."
-        />
-        <Kpi
-          index={2}
-          label="First empty"
-          icon={<Hourglass size={16} strokeWidth={1.7} />}
-          value={
-            firstEmpty !== null
-              ? `in ${duration(firstEmpty.t - now)}`
-              : burn.known
-                ? `Not by ${outlookEnd}`
-                : "Measuring"
-          }
-          note={
-            firstEmpty !== null
-              ? name(byIndex(firstEmpty.authIndex))
-              : projection.poolEmpty !== null
-                ? `pool empty ${when(projection.poolEmpty, now)}`
-                : undefined
-          }
-          title="The first account to run out at the current burn rate."
-        />
-        <Kpi
-          index={3}
-          label="Next reset"
-          icon={<RotateCcw size={16} strokeWidth={1.7} />}
-          value={
-            projection.nextReset === null
+      <div className="mt-3 flex flex-wrap items-end justify-between gap-x-12 gap-y-4">
+        <div className="flex items-baseline gap-2.5">
+          <Digits
+            value={Math.round(remaining)}
+            format={(value) => `${Math.round(value)}%`}
+            className="text-5xl font-semibold tracking-tight text-ink"
+          />
+          <span className="text-sm text-ink-muted">
+            of {capacity}% {scope === "All models" ? "" : `${scope} `}weekly allowance left
+          </span>
+          {pausedLeft > 0 && (
+            <span className="text-sm text-ink-subtle">
+              · +{Math.round(pausedLeft)}% on {paused.length} paused
+            </span>
+          )}
+        </div>
+        <dl className="grid grid-cols-2 gap-x-10 gap-y-3 sm:grid-cols-4">
+          <Stat
+            label={`Burn, last ${burn.known && burn.spanMs < burnHours * HOUR - 5 * 60_000 ? duration(burn.spanMs) : `${burnHours}h`}`}
+            title="Percent of one account's week used per hour, across the pool."
+          >
+            {burn.known ? `${percent(burn.perHour, 1)}/h` : "Measuring"}
+          </Stat>
+          <Stat
+            label="Reserves reached"
+            title="When no account has room above its reserve and work starts eating into reserves."
+          >
+            {projection.reserveReached === null ? notYet : when(projection.reserveReached, now)}
+          </Stat>
+          <Stat label="Pool empty" title="When every account is out at once, at this burn rate.">
+            {projection.poolEmpty === null ? notYet : when(projection.poolEmpty, now)}
+          </Stat>
+          <Stat
+            label="Next weekly refill"
+            title={
+              projection.nextReset === null
+                ? "No weekly limit resets in the next 14 days."
+                : `${name(byIndex(projection.nextReset.authIndex))}: what its weekly limit is projected to give back when it resets.`
+            }
+          >
+            {projection.nextReset === null
               ? "None in 14 days"
-              : `+${Math.round(projection.nextReset.gain)}%`
-          }
-          note={projection.nextReset === null ? undefined : when(projection.nextReset.t, now)}
-          title="The next weekly limit to reset and what it gives back."
-        />
-      </ul>
+              : `+${Math.round(projection.nextReset.gain)}% ${when(projection.nextReset.t, now)}`}
+          </Stat>
+        </dl>
+      </div>
 
-      <div className="overview-grid">
-        <section className="card" aria-labelledby={`${id}-chart`}>
-          <header className="card-head">
-            <h3 id={`${id}-chart`} className="card-title">
-              {chart.heading}
-            </h3>
-            {chart.series.length === 1 && <ChartLegend series={chart.series} />}
-          </header>
+      {advice.map((item) => {
+        const redeemBy = parseTime(item.redeem_by);
+        return (
+          <div
+            key={`${item.auth_index}:${item.reset_id}`}
+            className="mt-4 flex items-start gap-3 rounded-xl bg-warning/10 px-4 py-2.5 text-[13px] leading-5"
+          >
+            <Clock3 aria-hidden size={16} className="mt-0.5 shrink-0 text-warning" />
+            <p className="text-ink-muted" title={item.message}>
+              <span className="font-medium text-ink">
+                {ADVICE_TITLES[item.action]} on {maskLabel(item.label, showEmails)}
+              </span>
+              {item.refills.length > 0 &&
+                `. It refills the ${item.refills.map((refill) => refill.label.toLowerCase()).join(" and the ")}`}
+              {redeemBy !== null ? (
+                <>
+                  ; redeem by <span className="font-medium text-ink">{formatMoment(redeemBy)}</span>
+                  , as late as you can.
+                </>
+              ) : (
+                "."
+              )}
+            </p>
+          </div>
+        );
+      })}
+
+      <div className="-mx-2 mt-5">
+        {view === "accounts" ? (
+          <div
+            role="group"
+            aria-label={`${providerName(provider)} accounts, percent of ${scope} weekly allowance left`}
+          >
+            {accounts.map((account, position) => (
+              <div
+                key={account.authIndex}
+                className="grid grid-cols-[minmax(0,200px)_1fr] items-start gap-2 pl-2"
+              >
+                <div className="min-w-0 pt-2">
+                  <div className="flex items-center gap-2 truncate text-[13px] text-ink">
+                    <span
+                      aria-hidden
+                      className="h-0.5 w-3 shrink-0 rounded-full"
+                      style={{ background: colorOf(account.authIndex) }}
+                    />
+                    <span className="truncate">{name(account)}</span>
+                  </div>
+                  <div className="pl-5 text-xs tabular-nums text-ink-subtle">
+                    {percent(100 - account.used, 0)} left
+                  </div>
+                </div>
+                <TimeChart
+                  compact
+                  axis={position === accounts.length - 1}
+                  height={position === accounts.length - 1 ? 78 : 58}
+                  title={`${name(account)}, percent of weekly limit left`}
+                  from={from}
+                  to={to}
+                  now={now}
+                  yMax={100}
+                  formatValue={(value) => percent(value, 0)}
+                  unit="left"
+                  series={[
+                    {
+                      id: account.authIndex,
+                      label: name(account),
+                      color: colorOf(account.authIndex),
+                      recorded: remainingFrom(series[position] ?? [], from),
+                      projected: projection.accounts[account.authIndex] ?? [],
+                    },
+                  ]}
+                />
+              </div>
+            ))}
+          </div>
+        ) : view === "drain" ? (
           <TimeChart
-            title={chart.title}
+            title={`${providerName(provider)} pool, percent used per hour`}
             from={from}
             to={to}
             now={now}
-            yMax={chart.yMax}
-            formatValue={chart.format}
-            unit={chart.unit}
-            series={chart.series}
-            events={
-              view === "remaining" && !perAccount ? [...pool.events, ...projection.events] : []
-            }
-            markers={chart.markers}
-            height={Math.max(300, Math.min(560, listed.length * 88 - 30))}
+            yMax={niceCeiling(Math.max(rate, ...drain.map((bin) => bin.v)))}
+            formatValue={(value) => `${percent(value)}/h`}
+            unit=""
+            series={[
+              {
+                id: "pool",
+                label: "Pool",
+                color,
+                recorded: drain,
+                projected: [
+                  { t: now, v: rate },
+                  { t: to, v: rate },
+                ],
+              },
+            ]}
+            height={300}
           />
-          {chart.series.length > 1 && (
-            <div className="pt-2">
-              <ChartLegend series={chart.series} />
-            </div>
-          )}
-        </section>
+        ) : (
+          <TimeChart
+            title={`${providerName(provider)} pool, percent of weekly limits left`}
+            from={from}
+            to={to}
+            now={now}
+            yMax={Math.max(capacity, 100)}
+            formatValue={(value) => percent(value, 0)}
+            unit="left"
+            series={[poolSeriesForChart]}
+            events={[...pool.events, ...projection.events]}
+            markers={markers}
+            height={300}
+          />
+        )}
+      </div>
 
-        <section className="card" aria-labelledby={`${id}-accounts`}>
-          <header className="card-head">
-            <h3 id={`${id}-accounts`} className="card-title">
-              Accounts
-            </h3>
-            <span className="text-xs text-ink-subtle">in the order new conversations use them</span>
-          </header>
-          <ol className="leaders">
-            {listed.map((account, row) => (
-              <AccountRow
-                key={account.authIndex}
-                account={account}
-                row={row}
-                now={now}
-                name={name(account)}
-                color={
-                  view === "remaining" && perAccount && account.weekly.length > 0
-                    ? colorOf(account.authIndex)
-                    : color
-                }
-              />
-            ))}
-          </ol>
-        </section>
+      <div
+        className={`${view === "accounts" ? "mt-4" : "mt-1"} flex flex-wrap items-center justify-between gap-x-6 gap-y-2`}
+      >
+        <ChartLegend series={[poolSeriesForChart]} />
+        {firstUp && (
+          <p className="text-[13px] text-ink-muted">
+            Next conversation goes to{" "}
+            <Link
+              to="/accounts"
+              search={{ focus: firstUp.authIndex }}
+              className="font-medium text-ink no-underline hover:underline"
+            >
+              {name(firstUp)}
+            </Link>
+          </p>
+        )}
+      </div>
+
+      {comingBack.length > 0 && (
+        <p className="mt-4 text-[13px] leading-6 text-ink-muted">
+          <span className="text-ink-subtle">Coming back: </span>
+          {comingBack.map((item, position) => (
+            <span key={item.key}>
+              {position > 0 && <span className="text-ink-subtle"> · </span>}
+              {name(item.account)} {item.limit.toLowerCase()}{" "}
+              <span className="font-medium text-ink">{formatMoment(item.t)}</span>
+            </span>
+          ))}
+        </p>
+      )}
+
+      <div className="mt-6">
+        <LimitsTable
+          provider={provider}
+          rows={rows}
+          now={now}
+          heading="Account · routing order"
+          color={color}
+        />
       </div>
     </section>
   );
 }
 
-function bankedTitle(reset: BankedReset): string {
+function BankedBadge({ reset }: { reset: BankedReset }) {
   const expires = parseTime(reset.expires_at);
   const refills = (reset.clears ?? []).join(", ");
-  return `${reset.label}${expires === null ? "" : `. Expires ${formatDate(expires)}`}${refills ? `. Refills: ${refills}` : ""}${reset.usable ? "" : ". The provider is not accepting it right now"}.`;
-}
-
-function AccountRow({
-  account,
-  row,
-  now,
-  name,
-  color,
-}: {
-  account: PoolAccount;
-  row: number;
-  now: number;
-  name: string;
-  color: string;
-}) {
-  const readable = account.weekly.length > 0;
-  const left = 100 - account.used;
-  const basis = account.rank?.basis;
-  const fill = !readable
-    ? "transparent"
-    : basis === "exhausted"
-      ? "var(--status-critical)"
-      : basis === "near_limit"
-        ? "var(--status-warning)"
-        : color;
-  const session = account.session.find((window) => {
-    const reset = parseTime(window.resets_at);
-    return reset === null || reset > now;
-  });
   return (
-    <li className="leader" style={{ "--row": row, "--c": fill } as CSSProperties}>
-      <span
-        aria-hidden
-        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-fill text-[13px] font-medium tabular-nums text-ink-muted"
-      >
-        {account.rank?.rank ?? "–"}
-      </span>
-      <div className="leader-main">
-        <div className="leader-line">
-          <span className="leader-name">{name}</span>
-          <span className="leader-count">
-            {readable ? `${percent(left, 0)} left` : "Not readable"}
-          </span>
-        </div>
-        <div className="share" aria-hidden="true">
-          <span
-            className="share-fill"
-            style={{ "--share": readable ? left / 100 : 0 } as CSSProperties}
-          />
-        </div>
-        <div className="leader-meta">
-          {!readable && account.action?.kind === "verify_account" && (
-            <>
-              <Pill tone="warning">Needs verification</Pill>
-              {account.action.url && (
-                <SmallButton href={account.action.url}>Verify account</SmallButton>
-              )}
-            </>
-          )}
-          {!readable && account.action?.kind !== "verify_account" && (
-            <span className="text-xs text-critical">
-              {account.error ?? "The hub has not read this account yet."}
-            </span>
-          )}
-          {basis === "exhausted" && <Pill tone="bad">Used up</Pill>}
-          {basis === "near_limit" && (
-            <Pill
-              tone="warning"
-              title="Inside its reserve: only used when no other account has room."
-            >
-              Nearly full
-            </Pill>
-          )}
-          {session && session.used_percent > 0 && (
-            <Pill tone="neutral" title={`${session.label}: ${percent(session.used_percent)} used`}>
-              5h {percent(session.used_percent, 0)}
-            </Pill>
-          )}
-          {account.allBanked.map((reset) => (
-            <span key={reset.id} className="badge badge-add" title={bankedTitle(reset)}>
-              {reset.count} banked reset{reset.count === 1 ? "" : "s"}
-            </span>
-          ))}
-          {readable && (
-            <span className="leader-pct">
-              {account.resetsAt === null || account.used === 0
-                ? "week not started"
-                : `resets ${relative(account.resetsAt, now)}`}
-            </span>
-          )}
-        </div>
-      </div>
-    </li>
+    <span
+      className="badge badge-add"
+      title={`${reset.label}${refills ? `. Refills: ${refills}` : ""}${reset.usable ? "" : ". The provider is not accepting it right now"}.`}
+    >
+      {reset.count} banked reset{reset.count === 1 ? "" : "s"}
+      {expires !== null && ` · until ${formatDate(expires)}`}
+    </span>
   );
 }

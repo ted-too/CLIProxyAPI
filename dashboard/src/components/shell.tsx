@@ -1,19 +1,8 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import {
-  DatabaseZap,
-  Eye,
-  EyeOff,
-  Gauge,
-  LogOut,
-  Moon,
-  Sun,
-  UsersRound,
-  type LucideIcon,
-} from "lucide-react";
+import { DatabaseZap, Gauge, LogOut, Moon, Sun, UsersRound, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "react";
 
 import { PanelIcon } from "@/components/analytics-dashboard/icons";
-import "@/components/block/analytics-dashboard.css";
 import { updateSession, useSession } from "@/lib/session";
 
 // The frame follows the Obsidian UI analytics-dashboard block: an icon rail,
@@ -36,13 +25,11 @@ export function useTheme() {
 
 type ShellProps = {
   title: string;
-  /** Buttons at the right of the title bar. */
-  actions?: ReactNode;
   children: ReactNode;
 };
 
 /** The frame every signed-in page sits in. */
-export function Shell({ title, actions, children }: ShellProps) {
+export function Shell({ title, children }: ShellProps) {
   useTheme();
   const session = useSession();
   const navigate = useNavigate();
@@ -51,6 +38,10 @@ export function Shell({ title, actions, children }: ShellProps) {
   const [booted, setBooted] = useState(false);
   const navId = useId();
   const activeIndex = NAV.findIndex((item) => item.to === path);
+
+  useEffect(() => {
+    document.title = `${title} · Hub`;
+  }, [title]);
 
   // The block staggers its first entrance until the window has landed.
   useEffect(() => {
@@ -130,14 +121,6 @@ export function Shell({ title, actions, children }: ShellProps) {
             <ul className="rail-list" style={{ marginTop: "auto" }}>
               <li>
                 {railButton(
-                  session.showEmails ? "Hide emails" : "Show emails",
-                  session.showEmails ? EyeOff : Eye,
-                  () => updateSession({ showEmails: !session.showEmails }),
-                  session.showEmails,
-                )}
-              </li>
-              <li>
-                {railButton(
                   session.theme === "dark" ? "Light theme" : "Dark theme",
                   session.theme === "dark" ? Sun : Moon,
                   () => updateSession({ theme: session.theme === "dark" ? "light" : "dark" }),
@@ -160,8 +143,7 @@ export function Shell({ title, actions, children }: ShellProps) {
               >
                 <PanelIcon side="left" open={navOpen} size={15} />
               </button>
-              <span className="main-bar-title">{title}</span>
-              {actions && <div className="ml-auto flex items-center gap-2 pr-2">{actions}</div>}
+              <span className="main-bar-title">Hub</span>
             </header>
             <div className="main-scroll">
               <div key={path} className="page">

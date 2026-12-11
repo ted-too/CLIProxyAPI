@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ArrowLeftRight, DatabaseZap, PenLine, Send } from "lucide-react";
-import { useId, useMemo, type CSSProperties } from "react";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useId, useMemo, type CSSProperties, type ReactNode } from "react";
 
-import { Segmented } from "@/components/analytics-dashboard/ui";
+import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
+import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
-import { BrandAvatar, Empty, Kpi, Pill, providerColor } from "@/components/ui";
+import { BrandAvatar, Empty, Pill, providerColor } from "@/components/ui";
 import { compact, maskLabel, parseTime, percent, providerName, relative } from "@/lib/format";
 import { cacheQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
@@ -71,6 +71,9 @@ const VERDICTS: Record<string, { label: string; tone: "good" | "warning" | "bad"
     },
   };
 
+/** Conversations with a problem are listed first. */
+const VERDICT_ORDER = ["rewriting", "moved", "healthy"];
+
 const shortDay = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -98,22 +101,20 @@ function CachePage() {
   return (
     <Shell title="Cache">
       <div className="page-content" style={cache.isPlaceholderData ? { opacity: 0.6 } : undefined}>
-        <header className="page-head enter" style={{ "--i": 1 } as CSSProperties}>
-          <div className="page-head-text">
-            <h1 className="page-title">Cache</h1>
-            <p className="page-sub">
-              How much of each prompt was read from cache rather than sent again
-            </p>
-          </div>
-          <Segmented
-            label="Period"
-            value={days}
-            onChange={(value) =>
-              void navigate({ search: value === "7" ? {} : { days: value }, replace: true })
-            }
-            options={RANGES}
-          />
-        </header>
+        <PageHeader
+          title="Cache"
+          sub="How much of each prompt was read from cache rather than sent again"
+          actions={
+            <Segmented
+              label="Period"
+              value={days}
+              onChange={(value) =>
+                void navigate({ search: value === "7" ? {} : { days: value }, replace: true })
+              }
+              options={RANGES}
+            />
+          }
+        />
 
         {cache.isError && !report && (
           <Empty title="The hub could not be reached">{cache.error.message}</Empty>
@@ -121,47 +122,50 @@ function CachePage() {
 
         {report && (
           <>
-            <ul className="stats" aria-label="Key figures">
-              <Kpi
-                index={0}
-                label="Read from cache"
-                icon={<DatabaseZap size={16} strokeWidth={1.7} />}
-                value={report.total.hit_rate * 100}
-                format={(value) => `${value.toFixed(1)}%`}
-                note={`of ${compact(report.total.input_tokens)} tokens`}
-                spark={daily.map((day) => day.rate)}
-                sparkTone={report.total.hit_rate < 0.7 ? "bad" : "good"}
-              />
-              <Kpi
-                index={1}
-                label="Sent uncached"
-                icon={<Send size={16} strokeWidth={1.7} />}
-                value={compact(report.total.uncached_tokens)}
-                note={`${report.total.requests.toLocaleString()} requests`}
-                spark={daily.map((day) => day.uncached)}
-                title="Input tokens billed at the full rate."
-              />
-              <Kpi
-                index={2}
-                label="Written to cache"
-                icon={<PenLine size={16} strokeWidth={1.7} />}
-                value={compact(report.total.cache_write_tokens)}
-              />
-              <Kpi
-                index={3}
-                label="Conversations moved"
-                icon={<ArrowLeftRight size={16} strokeWidth={1.7} />}
-                value={report.moves}
-                note={
-                  report.resent_tokens > 0
-                    ? `${compact(report.resent_tokens)} tokens re-sent`
-                    : "nothing re-sent"
-                }
-                title="Times a conversation changed account and had to send its history again."
-              />
-            </ul>
+            <section
+              className="card enter mb-4 p-6!"
+              style={{ "--i": 2 } as CSSProperties}
+              aria-label="Cache use over the period"
+            >
+              <div className="flex flex-wrap items-end justify-between gap-x-12 gap-y-4">
+                <div className="flex items-baseline gap-2.5">
+                  <Digits
+                    value={report.total.hit_rate * 100}
+                    format={(value) => `${value.toFixed(1)}%`}
+                    className="text-5xl font-semibold tracking-tight text-ink"
+                  />
+                  <span className="text-sm text-ink-muted">
+                    of {compact(report.total.input_tokens)} input tokens read from cache
+                  </span>
+                </div>
+                <dl className="grid grid-cols-2 gap-x-10 gap-y-3 sm:grid-cols-4">
+                  <Figure label="Requests">{report.total.requests.toLocaleString()}</Figure>
+                  <Figure label="Sent uncached" title="Input tokens billed at the full rate.">
+                    {compact(report.total.uncached_tokens)}
+                  </Figure>
+                  <Figure
+                    label="Written to cache"
+                    title="Tokens stored so later turns can read them back."
+                  >
+                    {compact(report.total.cache_write_tokens)}
+                  </Figure>
+                  <Figure
+                    label="Conversations moved"
+                    title="Times a conversation changed account and had to send its history again."
+                  >
+                    {report.moves}
+                    {report.resent_tokens > 0 && (
+                      <span className="font-normal text-ink-muted">
+                        {" "}
+                        · {compact(report.resent_tokens)} re-sent
+                      </span>
+                    )}
+                  </Figure>
+                </dl>
+              </div>
+            </section>
 
-            <div className="overview-grid">
+            <div className="overview-grid mb-4">
               <section
                 className="card enter"
                 style={{ "--i": 3 } as CSSProperties}
@@ -169,7 +173,7 @@ function CachePage() {
               >
                 <header className="card-head">
                   <h2 id={`${id}-days`} className="card-title">
-                    Read from cache, by day
+                    Sent uncached, by day
                   </h2>
                   <span className="text-xs text-ink-subtle">UTC days</span>
                 </header>
@@ -201,9 +205,13 @@ function CachePage() {
                         <BrandAvatar provider={account.provider} size={32} />
                         <div className="leader-main">
                           <div className="leader-line">
-                            <span className="leader-name">
+                            <Link
+                              to="/accounts"
+                              search={{ focus: account.auth_index }}
+                              className="leader-name no-underline hover:underline"
+                            >
                               {maskLabel(account.label, showEmails)}
-                            </span>
+                            </Link>
                             <span className="leader-count">
                               {percent(account.total.hit_rate * 100, 0)} read
                             </span>
@@ -233,7 +241,7 @@ function CachePage() {
 
             {(report.findings ?? []).length > 0 && (
               <section
-                className="block enter"
+                className="card enter mb-4 p-6!"
                 style={{ "--i": 4 } as CSSProperties}
                 aria-labelledby={`${id}-findings`}
               >
@@ -259,7 +267,7 @@ function CachePage() {
             )}
 
             <section
-              className="block enter"
+              className="card enter mb-4 p-6!"
               style={{ "--i": 4.5 } as CSSProperties}
               aria-labelledby={`${id}-conversations`}
             >
@@ -272,15 +280,19 @@ function CachePage() {
                 <p className="text-[13px] text-ink-subtle">No conversations yet.</p>
               ) : (
                 <ul className="pr-list">
-                  {report.conversations.map((conversation) => (
-                    <ConversationRow
-                      key={conversation.session_id}
-                      conversation={conversation}
-                      labels={labels}
-                      now={now}
-                      showEmails={showEmails}
-                    />
-                  ))}
+                  {report.conversations
+                    .toSorted(
+                      (a, b) => VERDICT_ORDER.indexOf(a.verdict) - VERDICT_ORDER.indexOf(b.verdict),
+                    )
+                    .map((conversation) => (
+                      <ConversationRow
+                        key={conversation.session_id}
+                        conversation={conversation}
+                        labels={labels}
+                        now={now}
+                        showEmails={showEmails}
+                      />
+                    ))}
                 </ul>
               )}
             </section>
@@ -345,50 +357,72 @@ function ConversationRow({
   );
 }
 
-/** Share of input read from cache, one bar per day, in the block's chart. */
+/** Tokens sent uncached each day as bars, with the share read from cache above each. */
 function DayChart({ days }: { days: Day[] }) {
   if (days.length === 0)
     return <p className="text-[13px] text-ink-subtle">No requests in this period.</p>;
-  const summary = days
-    .map((day) => `${shortDay.format(Date.parse(day.date))} ${Math.round(day.rate)}%`)
-    .join(", ");
+  const peak = Math.max(1, ...days.map((day) => day.uncached));
   const every = Math.ceil(days.length / 10);
+  const summary = days
+    .map(
+      (day) =>
+        `${shortDay.format(Date.parse(day.date))}: ${compact(day.uncached)} uncached, ${Math.round(day.rate)}% read from cache`,
+    )
+    .join("; ");
   return (
-    <figure
-      className="chart"
-      role="img"
-      aria-label={`Percent of input read from cache per day: ${summary}`}
-    >
-      <div className="chart-grid" aria-hidden="true">
-        {[100, 50, 0].map((value) => (
-          <span key={value} data-value={`${value}%`} />
+    <figure role="img" aria-label={`Tokens sent uncached per day. ${summary}`}>
+      <div className="flex h-[210px] items-end gap-1.5 border-b border-line">
+        {days.map((day) => (
+          <div
+            key={day.date}
+            className="group flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5"
+            title={`${shortDay.format(Date.parse(day.date))}: ${compact(day.uncached)} tokens uncached, ${percent(day.rate, 1)} of ${compact(day.input)} read from cache`}
+          >
+            {days.length <= 14 && (
+              <span className="text-[11px] tabular-nums text-ink-muted">
+                {percent(day.rate, 0)}
+              </span>
+            )}
+            <span
+              className="w-full max-w-6 rounded-t-[4px] bg-(--series-1) opacity-85 transition-opacity group-hover:opacity-100"
+              style={{
+                height: `${Math.max((day.uncached / peak) * 78, day.input > 0 ? 1.5 : 0)}%`,
+              }}
+            />
+          </div>
         ))}
       </div>
-      <ol
-        className="chart-cols"
-        aria-hidden="true"
-        style={{ "--cols": days.length } as CSSProperties}
-      >
+      <div className="mt-1.5 flex gap-1.5">
         {days.map((day, index) => (
-          <li key={day.date} className="chart-col" style={{ "--col": index } as CSSProperties}>
-            <div
-              className="bar-wrap has-tip tip-top"
-              data-tip={`${shortDay.format(Date.parse(day.date))} · ${percent(day.rate, 1)} of ${compact(day.input)} tokens`}
-              style={{ height: `${Math.max(day.rate, day.input > 0 ? 2 : 0)}%`, width: 24 }}
-            >
-              <div className="bar">
-                <span
-                  className="bar-seg"
-                  style={{ flexGrow: 1, "--c": "var(--series-3)" } as CSSProperties}
-                />
-              </div>
-            </div>
-            <span className="chart-label">
-              {index % every === 0 ? shortDay.format(Date.parse(day.date)) : ""}
-            </span>
-          </li>
+          <span
+            key={day.date}
+            className="min-w-0 flex-1 truncate text-center text-[11px] text-ink-subtle"
+          >
+            {index % every === 0 ? shortDay.format(Date.parse(day.date)) : ""}
+          </span>
         ))}
-      </ol>
+      </div>
+      <figcaption className="mt-3 text-xs text-ink-subtle">
+        Bars are tokens sent at the full rate; the tallest is {compact(peak)}. The figure above each
+        is the share of that day's input read from cache.
+      </figcaption>
     </figure>
+  );
+}
+
+function Figure({
+  label,
+  title,
+  children,
+}: {
+  label: string;
+  title?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="min-w-0" title={title}>
+      <dt className="text-xs text-ink-subtle">{label}</dt>
+      <dd className="mt-0.5 text-[15px] font-medium leading-6 text-ink">{children}</dd>
+    </div>
   );
 }

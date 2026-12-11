@@ -70,6 +70,9 @@ export type PoolAccount = {
   reserve: number;
   weekly: QuotaWindow[];
   session: QuotaWindow[];
+  /** Every limit the account reports, whichever models it covers. */
+  windows: QuotaWindow[];
+  provider: string;
   /** Banked resets that refill one of this family's limits and are not spent. */
   banked: BankedReset[];
   /** Every unspent banked reset the account holds, whatever it refills. */
@@ -118,6 +121,8 @@ export function poolAccounts(
       reserve: Math.max(binding?.reserve_percent ?? 0, DEFAULT_RESERVE),
       weekly,
       session,
+      windows: account.windows,
+      provider: account.provider,
       banked: account.banked_resets.filter(
         (reset) => reset.count > 0 && (reset.clears ?? []).some((id) => ids.has(id)),
       ),
@@ -210,11 +215,21 @@ export function poolSeries(
   const points: PoolPoint[] = [];
   const events: PoolEvent[] = [];
   const times = breakpoints(series).filter((t) => t <= to);
+  // Readings of different accounts arrive seconds apart. An account first read
+  // within an hour of the earliest one is taken to have held that value from
+  // the start, so the pool does not appear to climb as readings come in.
+  const earliest = Math.min(...series.map((steps) => steps[0]?.t ?? Infinity));
+  const read = (steps: Step[], t: number): number | null => {
+    const value = valueAt(steps, t);
+    if (value !== null) return value;
+    const first = steps[0];
+    return first && t >= earliest && first.t - earliest <= HOUR ? first.v : null;
+  };
   const sample = (t: number): PoolPoint | null => {
     let remaining = 0;
     let known = 0;
     for (const steps of series) {
-      const value = valueAt(steps, t);
+      const value = read(steps, t);
       if (value === null) continue;
       remaining += 100 - value;
       known += 1;
@@ -232,8 +247,8 @@ export function poolSeries(
     if (!point) continue;
     let gain = 0;
     for (const steps of series) {
-      const before = valueAt(steps, t - 1);
-      const after = valueAt(steps, t);
+      const before = read(steps, t - 1);
+      const after = read(steps, t);
       if (before !== null && after !== null && after < before) gain += before - after;
     }
     if (gain > 0) events.push({ t, gain });
@@ -300,6 +315,8 @@ export type Projection = {
   accounts: Record<string, Vertex[]>;
   events: PoolEvent[];
   firstEmpty: { t: number; authIndex: string } | null;
+  /** When no account has room above its reserve and work starts eating into reserves. */
+  reserveReached: number | null;
   /** When every account is out at once; null when that does not happen in the span. */
   poolEmpty: number | null;
   nextReset: { t: number; gain: number; authIndex: string } | null;
@@ -315,6 +332,9 @@ type Simulated = {
 
 /** The earliest moment an account's unused allowance would be lost, as the hub ranks it. */
 function deadlineOf(account: PoolAccount, now: number): number | null {
+  // The hub has already ranked this account; its deadline is the one to follow.
+  const ranked = parseTime(account.rank?.deadline);
+  if (ranked !== null && ranked > now) return ranked;
   let deadline = account.resetsAt;
   for (const reset of account.banked) {
     const expires = parseTime(reset.expires_at);
@@ -325,17 +345,19 @@ function deadlineOf(account: PoolAccount, now: number): number | null {
 }
 
 /** The account the hub would give a new conversation: soonest deadline with room, then the nearly full. */
-function pick(accounts: Simulated[]): { account: Simulated; room: number } | null {
+function pick(
+  accounts: Simulated[],
+): { account: Simulated; room: number; intoReserve: boolean } | null {
   let best: Simulated | null = null;
   for (const account of accounts) {
     if (account.used >= 100 - account.reserve) continue;
     if (!best || (account.deadline ?? Infinity) < (best.deadline ?? Infinity)) best = account;
   }
-  if (best) return { account: best, room: 100 - best.reserve - best.used };
+  if (best) return { account: best, room: 100 - best.reserve - best.used, intoReserve: false };
   for (const account of accounts) {
     if (account.used < 100 && (!best || account.used < best.used)) best = account;
   }
-  return best ? { account: best, room: 100 - best.used } : null;
+  return best ? { account: best, room: 100 - best.used, intoReserve: true } : null;
 }
 
 /**
@@ -362,6 +384,7 @@ export function project(
     accounts: {},
     events: [],
     firstEmpty: null,
+    reserveReached: null,
     poolEmpty: null,
     nextReset: null,
   };
@@ -385,6 +408,7 @@ export function project(
         projection.poolEmpty ??= t;
         break;
       }
+      if (choice.intoReserve) projection.reserveReached ??= t;
       const take = Math.min(demand, choice.room);
       choice.account.used += take;
       demand -= take;
