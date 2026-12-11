@@ -181,22 +181,38 @@ export function ProviderSection({
       : [{ t: projection.poolEmpty, v: 0, label: `Empty ${when(projection.poolEmpty, now)}` }];
 
   // Limits that are used up or inside their reserve, and when each comes back.
-  const comingBack = listed
-    .flatMap((account) =>
-      account.windows.flatMap((window) => {
-        const reset = parseTime(window.resets_at);
-        const left = 100 - window.used_percent;
-        if (reset === null || reset <= now || left > (window.reserve_percent ?? 0)) return [];
-        return [
-          {
-            key: `${account.authIndex}:${window.id}`,
-            t: reset,
-            account,
-            limit: limitName(window, provider),
-          },
-        ];
-      }),
-    )
+  const comingBack = [
+    ...listed
+      .flatMap((account) =>
+        account.windows.flatMap((window) => {
+          const reset = parseTime(window.resets_at);
+          const left = 100 - window.used_percent;
+          if (reset === null || reset <= now || left > (window.reserve_percent ?? 0)) return [];
+          return [
+            {
+              key: `${account.authIndex}:${Math.round(reset / 60_000)}`,
+              t: reset,
+              account,
+              limit: limitName(window, provider),
+            },
+          ];
+        }),
+      )
+      // Limits of one account that return together are one entry.
+      .reduce((groups, item) => {
+        const group = groups.get(item.key);
+        if (group) group.limits.push(item.limit);
+        else
+          groups.set(item.key, {
+            key: item.key,
+            t: item.t,
+            account: item.account,
+            limits: [item.limit],
+          });
+        return groups;
+      }, new Map<string, { key: string; t: number; account: PoolAccount; limits: string[] }>())
+      .values(),
+  ]
     .toSorted((a, b) => a.t - b.t)
     .slice(0, 4);
 
@@ -243,30 +259,31 @@ export function ProviderSection({
             {state?.disabled ? "–" : (account.rank?.rank ?? "–")}
           </span>
           <div className="min-w-0">
-            <Link
-              to="/accounts"
-              search={{ focus: account.authIndex }}
-              className="flex items-center gap-2 text-sm font-medium text-ink no-underline hover:underline"
-            >
-              {view === "accounts" && readable && (
-                <span
-                  aria-hidden
-                  className="h-0.5 w-3 shrink-0 rounded-full"
-                  style={{ background: colorOf(account.authIndex) }}
-                />
-              )}
-              <span className="truncate">{name(account)}</span>
-            </Link>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {/* The name, then its state beside it; the quieter details sit on one line below. */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <Link
+                to="/accounts"
+                search={{ focus: account.authIndex }}
+                className="flex min-w-0 items-center gap-2 text-sm font-medium text-ink no-underline hover:underline"
+              >
+                {view === "accounts" && readable && (
+                  <span
+                    aria-hidden
+                    className="h-0.5 w-3 shrink-0 rounded-full"
+                    style={{ background: colorOf(account.authIndex) }}
+                  />
+                )}
+                <span className="truncate">{name(account)}</span>
+              </Link>
               {state?.disabled && <Pill tone="neutral">Paused</Pill>}
               {!state?.disabled && firstUp?.authIndex === account.authIndex && (
                 <Pill tone="info">Next conversation</Pill>
               )}
-              {usedUp.map((window) => (
-                <Pill key={window.id} tone="bad">
-                  {limitName(window, provider)} used up
+              {usedUp.length > 0 && (
+                <Pill tone="bad">
+                  {usedUp.map((window) => limitName(window, provider)).join(" and ")} used up
                 </Pill>
-              ))}
+              )}
               {basis === "near_limit" && (
                 <Pill
                   tone="warning"
@@ -276,29 +293,20 @@ export function ProviderSection({
                 </Pill>
               )}
               {!readable && account.action?.kind === "verify_account" && (
-                <>
-                  <Pill tone="warning">Needs verification</Pill>
-                  {account.action.url && (
-                    <SmallButton href={account.action.url}>Verify account</SmallButton>
-                  )}
-                </>
+                <Pill tone="warning">Needs verification</Pill>
               )}
               {account.allBanked.map((reset) => (
                 <BankedBadge key={reset.id} reset={reset} />
               ))}
-              {readable && account.usageAt !== null && (
-                <span className="text-[11px] text-ink-subtle">
-                  read {relative(account.usageAt, now)}
-                </span>
-              )}
             </div>
-            <div className="mt-1 text-[11px] text-ink-subtle">
-              {tightest && (
-                <>
-                  Tightest: {limitName(tightest, provider).toLowerCase()},{" "}
-                  {percent(100 - tightest.used_percent, 0)} left
-                  {tightestReset !== null && ` · back ${formatMoment(tightestReset)}`}
-                </>
+            <div className="mt-1 flex items-center gap-2 text-[11px] leading-4 text-ink-subtle">
+              <span className="truncate">
+                {readable && account.usageAt !== null && `read ${relative(account.usageAt, now)}`}
+                {tightest &&
+                  ` · tightest: ${limitName(tightest, provider).toLowerCase()}, ${percent(100 - tightest.used_percent, 0)} left${tightestReset !== null ? `, back ${formatMoment(tightestReset)}` : ""}`}
+              </span>
+              {!readable && account.action?.kind === "verify_account" && account.action.url && (
+                <SmallButton href={account.action.url}>Verify account</SmallButton>
               )}
             </div>
           </div>
@@ -520,12 +528,12 @@ export function ProviderSection({
       </div>
 
       {comingBack.length > 0 && (
-        <p className="mt-4 text-[13px] leading-6 text-ink-muted">
+        <p className="mt-4 text-[13px] leading-6 text-ink-muted" style={{ textWrap: "pretty" }}>
           <span className="text-ink-subtle">Coming back: </span>
           {comingBack.map((item, position) => (
             <span key={item.key}>
               {position > 0 && <span className="text-ink-subtle"> · </span>}
-              {name(item.account)} {item.limit.toLowerCase()}{" "}
+              {name(item.account)} {item.limits.join(" and ").toLowerCase()}{" "}
               <span className="font-medium text-ink">{formatMoment(item.t)}</span>
             </span>
           ))}
