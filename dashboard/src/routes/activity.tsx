@@ -83,9 +83,9 @@ function shortId(sessionId: string): string {
 
 /** Why a conversation cannot be moved, when it cannot; empty when it can. */
 function fixedWhy(conversation: LiveConversation, next: string | undefined): string {
-  // The router will not fail over an Antigravity conversation that has changed account once.
+  // A move strips an Antigravity conversation's thought signatures, so the hub only moves one itself.
   if (conversation.provider === "antigravity")
-    return "Antigravity conversations stay on their account.";
+    return "Antigravity conversations move only when their account runs out.";
   const current = conversation.bound_auth_index || conversation.auth_index;
   if (next !== undefined && next === current) return "Already on the account first in line.";
   return "";
