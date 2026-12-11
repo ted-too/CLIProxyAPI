@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Clock3 } from "lucide-react";
+import { ArrowRight, Ban, Clock3, Pause, PiggyBank, RotateCw, ShieldAlert } from "lucide-react";
 import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
 import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
@@ -10,17 +10,17 @@ import {
   type ChartMarker,
   type ChartSeries,
 } from "@/components/time-chart";
-import { BrandIcon, Pill, SmallButton, providerColor } from "@/components/ui";
+import { BrandIcon, Pill, SmallButton, Tip, providerColor } from "@/components/ui";
 import {
-  duration,
+  ago,
   formatDate,
-  formatMoment,
   maskLabel,
   parseTime,
   percent,
   providerName,
   relative,
-  when,
+  shortWhen,
+  span,
 } from "@/lib/format";
 import {
   accountSeries,
@@ -41,7 +41,7 @@ import type {
   BankedReset,
   Credential,
   QuotaReport,
-  Recommendation,
+  QuotaWindow,
 } from "@/lib/types";
 
 const HOUR = 3_600_000;
@@ -84,13 +84,6 @@ function niceCeiling(value: number): number {
   for (const factor of [1, 2, 5, 10]) if (value <= factor * magnitude) return factor * magnitude;
   return 10 * magnitude;
 }
-
-const ADVICE_TITLES: Record<Recommendation["action"], string> = {
-  redeem_now: "Redeem a banked reset now",
-  redeem_before_expiry: "Redeem a banked reset before it expires",
-  let_expire: "A banked reset can be left to expire",
-  hold: "Keep this banked reset",
-};
 
 function Stat({
   label,
@@ -178,7 +171,7 @@ export function ProviderSection({
   const markers: ChartMarker[] =
     projection.poolEmpty === null
       ? []
-      : [{ t: projection.poolEmpty, v: 0, label: `Empty ${when(projection.poolEmpty, now)}` }];
+      : [{ t: projection.poolEmpty, v: 0, label: `Empty ${shortWhen(projection.poolEmpty, now)}` }];
 
   // Limits that are used up or inside their reserve, and when each comes back.
   const comingBack = [
@@ -215,9 +208,7 @@ export function ProviderSection({
   ]
     .toSorted((a, b) => a.t - b.t)
     .slice(0, 4);
-
-  const outlookEnd = formatDate(now + OUTLOOK);
-  const notYet = burn.known ? `Not by ${outlookEnd}` : "Measuring";
+  const notYet = burn.known ? "14d+" : "–";
   const paused = listed.filter((account) => credentials.get(account.authIndex)?.disabled === true);
   const pausedLeft = paused.reduce(
     (sum, account) => sum + (account.weekly.length > 0 ? 100 - account.used : 0),
@@ -241,74 +232,96 @@ export function ProviderSection({
       return reset === null || reset > now;
     });
     const usedUp = live.filter((window) => window.used_percent >= 100);
-    // The limit with the least left, when it is low enough to matter soon.
-    const tightest = live
-      .filter((window) => window.used_percent < 100 && window.used_percent >= 75)
-      .toSorted((a, b) => b.used_percent - a.used_percent)[0];
-    const tightestReset = tightest ? parseTime(tightest.resets_at) : null;
+
     return {
       key: account.authIndex,
       windows: account.windows,
       note: account.action?.message ?? account.error ?? "The hub has not read this account yet.",
       lead: (
-        <div className="flex min-w-0 items-start gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <span
             aria-hidden
-            className="w-4 shrink-0 pt-0.5 text-right text-[13px] tabular-nums text-ink-subtle"
+            className="w-4 shrink-0 text-right text-[13px] tabular-nums text-ink-subtle"
           >
             {state?.disabled ? "–" : (account.rank?.rank ?? "–")}
           </span>
-          <div className="min-w-0">
-            {/* The name, then its state beside it; the quieter details sit on one line below. */}
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <Link
-                to="/accounts"
-                search={{ focus: account.authIndex }}
-                className="flex min-w-0 items-center gap-2 text-sm font-medium text-ink no-underline hover:underline"
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+            <Link
+              to="/accounts"
+              search={{ focus: account.authIndex }}
+              className="flex min-w-0 items-center gap-2 text-sm font-medium text-ink no-underline hover:underline"
+            >
+              {view === "accounts" && readable && (
+                <span
+                  aria-hidden
+                  className="h-0.5 w-3 shrink-0 rounded-full"
+                  style={{ background: colorOf(account.authIndex) }}
+                />
+              )}
+              <span className="truncate">{name(account)}</span>
+            </Link>
+            {state?.disabled && (
+              <Pill
+                tone="neutral"
+                icon={<Pause aria-hidden size={11} />}
+                tip="Paused: takes no new conversations until you resume it."
               >
-                {view === "accounts" && readable && (
-                  <span
-                    aria-hidden
-                    className="h-0.5 w-3 shrink-0 rounded-full"
-                    style={{ background: colorOf(account.authIndex) }}
-                  />
-                )}
-                <span className="truncate">{name(account)}</span>
-              </Link>
-              {state?.disabled && <Pill tone="neutral">Paused</Pill>}
-              {!state?.disabled && firstUp?.authIndex === account.authIndex && (
-                <Pill tone="info">Next conversation</Pill>
-              )}
-              {usedUp.length > 0 && (
-                <Pill tone="bad">
-                  {usedUp.map((window) => limitName(window, provider)).join(" and ")} used up
-                </Pill>
-              )}
-              {basis === "near_limit" && (
-                <Pill
-                  tone="warning"
-                  title="Inside its reserve: only used when no other account has room."
-                >
-                  In reserve
-                </Pill>
-              )}
-              {!readable && account.action?.kind === "verify_account" && (
-                <Pill tone="warning">Needs verification</Pill>
-              )}
-              {account.allBanked.map((reset) => (
-                <BankedBadge key={reset.id} reset={reset} />
-              ))}
-            </div>
-            <div className="mt-1 flex items-center gap-2 text-[11px] leading-4 text-ink-subtle">
-              <span className="truncate">
-                {readable && account.usageAt !== null && `read ${relative(account.usageAt, now)}`}
-                {tightest &&
-                  ` · tightest: ${limitName(tightest, provider).toLowerCase()}, ${percent(100 - tightest.used_percent, 0)} left${tightestReset !== null ? `, back ${formatMoment(tightestReset)}` : ""}`}
-              </span>
-              {!readable && account.action?.kind === "verify_account" && account.action.url && (
-                <SmallButton href={account.action.url}>Verify account</SmallButton>
-              )}
-            </div>
+                Paused
+              </Pill>
+            )}
+            {!state?.disabled && firstUp?.authIndex === account.authIndex && (
+              <Pill
+                tone="info"
+                icon={<ArrowRight aria-hidden size={12} />}
+                tip="The next new conversation goes to this account."
+              >
+                Next
+              </Pill>
+            )}
+            {usedUp.length > 0 && (
+              <Pill
+                tone="bad"
+                icon={<Ban aria-hidden size={11} />}
+                tip={`Used up: ${usedUp.map((window) => limitName(window, provider)).join(" and ")}.`}
+              >
+                {usedUp.length === 1
+                  ? limitName(usedUp[0] as QuotaWindow, provider)
+                  : `${usedUp.length} limits`}
+              </Pill>
+            )}
+            {basis === "near_limit" && (
+              <Pill
+                tone="warning"
+                icon={<ShieldAlert aria-hidden size={12} />}
+                tip="Inside its reserve: only used when no other account has room."
+              >
+                Reserve
+              </Pill>
+            )}
+            {!readable && account.action?.kind === "verify_account" && (
+              <Pill
+                tone="warning"
+                icon={<ShieldAlert aria-hidden size={12} />}
+                tip={account.action.message}
+              >
+                Verify
+              </Pill>
+            )}
+            {!readable && account.action?.kind === "verify_account" && account.action.url && (
+              <SmallButton href={account.action.url}>Open Google</SmallButton>
+            )}
+            {account.allBanked.map((reset) => (
+              <BankedBadge key={reset.id} reset={reset} />
+            ))}
+            {readable && account.usageAt !== null && (
+              <Tip
+                text={`Limits last read ${relative(account.usageAt, now)}.`}
+                className="inline-flex items-center gap-1 text-[11px] tabular-nums text-ink-subtle"
+              >
+                <Clock3 aria-hidden size={11} />
+                {ago(account.usageAt, now)}
+              </Tip>
+            )}
           </div>
         </div>
       ),
@@ -331,7 +344,7 @@ export function ProviderSection({
           <span className="text-[13px] font-normal text-ink-subtle">
             {listed.length} {listed.length === 1 ? "account" : "accounts"}
             {unreadable > 0 &&
-              `, ${unreadable} ${needsVerifying === unreadable ? "needs verification" : "can't be read"}`}
+              ` · ${unreadable} ${needsVerifying === unreadable ? "to verify" : "unread"}`}
           </span>
         </h2>
         {families.length > 1 && (
@@ -355,32 +368,32 @@ export function ProviderSection({
             className="text-5xl font-semibold tracking-tight text-ink"
           />
           <span className="text-sm text-ink-muted">
-            of {capacity}% {scope === "All models" ? "" : `${scope} `}weekly allowance left
+            of {capacity}% {scope === "All models" ? "" : `${scope} `}left
           </span>
           {pausedLeft > 0 && (
-            <span className="text-sm text-ink-subtle">
-              · +{Math.round(pausedLeft)}% on {paused.length} paused
-            </span>
+            <span className="text-sm text-ink-subtle">· +{Math.round(pausedLeft)}% paused</span>
           )}
         </div>
         <dl className="grid grid-cols-2 gap-x-10 gap-y-3 sm:grid-cols-4">
           <Stat
-            label={`Burn, last ${burn.known && burn.spanMs < burnHours * HOUR - 5 * 60_000 ? duration(burn.spanMs) : `${burnHours}h`}`}
+            label={`Burn · ${burn.known && burn.spanMs < burnHours * HOUR - 5 * 60_000 ? span(burn.spanMs) : `${burnHours}h`}`}
             title="Percent of one account's week used per hour, across the pool."
           >
-            {burn.known ? `${percent(burn.perHour, 1)}/h` : "Measuring"}
+            {burn.known ? `${percent(burn.perHour, 1)}/h` : "–"}
           </Stat>
           <Stat
-            label="Reserves reached"
+            label="Reserves hit"
             title="When no account has room above its reserve and work starts eating into reserves."
           >
-            {projection.reserveReached === null ? notYet : when(projection.reserveReached, now)}
+            {projection.reserveReached === null
+              ? notYet
+              : shortWhen(projection.reserveReached, now)}
           </Stat>
           <Stat label="Pool empty" title="When every account is out at once, at this burn rate.">
-            {projection.poolEmpty === null ? notYet : when(projection.poolEmpty, now)}
+            {projection.poolEmpty === null ? notYet : shortWhen(projection.poolEmpty, now)}
           </Stat>
           <Stat
-            label="Next weekly refill"
+            label="Next refill"
             title={
               projection.nextReset === null
                 ? "No weekly limit resets in the next 14 days."
@@ -388,8 +401,8 @@ export function ProviderSection({
             }
           >
             {projection.nextReset === null
-              ? "None in 14 days"
-              : `+${Math.round(projection.nextReset.gain)}% ${when(projection.nextReset.t, now)}`}
+              ? "14d+"
+              : `+${Math.round(projection.nextReset.gain)}% · ${shortWhen(projection.nextReset.t, now)}`}
           </Stat>
         </dl>
       </div>
@@ -402,21 +415,16 @@ export function ProviderSection({
             className="mt-4 flex items-start gap-3 rounded-xl bg-warning/10 px-4 py-2.5 text-[13px] leading-5"
           >
             <Clock3 aria-hidden size={16} className="mt-0.5 shrink-0 text-warning" />
-            <p className="text-ink-muted" title={item.message}>
-              <span className="font-medium text-ink">
-                {ADVICE_TITLES[item.action]} on {maskLabel(item.label, showEmails)}
-              </span>
-              {item.refills.length > 0 &&
-                `. It refills the ${item.refills.map((refill) => refill.label.toLowerCase()).join(" and the ")}`}
-              {redeemBy !== null ? (
+            <Tip text={item.message} className="text-ink-muted">
+              <span className="font-medium text-ink">Redeem banked reset</span> ·{" "}
+              {maskLabel(item.label, showEmails)}
+              {redeemBy !== null && (
                 <>
-                  ; redeem by <span className="font-medium text-ink">{formatMoment(redeemBy)}</span>
-                  , as late as you can.
+                  {" "}
+                  · by <span className="font-medium text-ink">{shortWhen(redeemBy, now)}</span>
                 </>
-              ) : (
-                "."
               )}
-            </p>
+            </Tip>
           </div>
         );
       })}
@@ -514,8 +522,11 @@ export function ProviderSection({
       >
         <ChartLegend series={[poolSeriesForChart]} />
         {firstUp && (
-          <p className="text-[13px] text-ink-muted">
-            Next conversation goes to{" "}
+          <Tip
+            text="Where the next new conversation goes."
+            className="inline-flex items-center gap-1.5 text-[13px] text-ink-muted"
+          >
+            <ArrowRight aria-hidden size={13} />
             <Link
               to="/accounts"
               search={{ focus: firstUp.authIndex }}
@@ -523,31 +534,29 @@ export function ProviderSection({
             >
               {name(firstUp)}
             </Link>
-          </p>
+          </Tip>
         )}
       </div>
 
       {comingBack.length > 0 && (
         <p className="mt-4 text-[13px] leading-6 text-ink-muted" style={{ textWrap: "pretty" }}>
-          <span className="text-ink-subtle">Coming back: </span>
+          <RotateCw
+            aria-label="Coming back"
+            size={12}
+            className="mr-1.5 inline align-[-1px] text-ink-subtle"
+          />
           {comingBack.map((item, position) => (
             <span key={item.key}>
               {position > 0 && <span className="text-ink-subtle"> · </span>}
               {name(item.account)} {item.limits.join(" and ").toLowerCase()}{" "}
-              <span className="font-medium text-ink">{formatMoment(item.t)}</span>
+              <span className="font-medium text-ink">{shortWhen(item.t, now)}</span>
             </span>
           ))}
         </p>
       )}
 
       <div className="mt-6">
-        <LimitsTable
-          provider={provider}
-          rows={rows}
-          now={now}
-          heading="Account · routing order"
-          color={color}
-        />
+        <LimitsTable provider={provider} rows={rows} now={now} heading="Account" color={color} />
       </div>
     </section>
   );
@@ -557,12 +566,13 @@ function BankedBadge({ reset }: { reset: BankedReset }) {
   const expires = parseTime(reset.expires_at);
   const refills = (reset.clears ?? []).join(", ");
   return (
-    <span
-      className="badge badge-add"
-      title={`${reset.label}${refills ? `. Refills: ${refills}` : ""}${reset.usable ? "" : ". The provider is not accepting it right now"}.`}
+    <Pill
+      tone="banked"
+      icon={<PiggyBank aria-hidden size={12} />}
+      tip={`${reset.count} banked reset${reset.count === 1 ? "" : "s"}: ${reset.label}.${expires === null ? "" : ` Expires ${formatDate(expires)}.`}${refills ? ` Refills ${refills}.` : ""}${reset.usable ? "" : " The provider is not accepting it right now."}`}
     >
-      {reset.count} banked reset{reset.count === 1 ? "" : "s"}
-      {expires !== null && ` · until ${formatDate(expires)}`}
-    </span>
+      {reset.count}
+      {expires !== null && <span className="opacity-75">· {formatDate(expires)}</span>}
+    </Pill>
   );
 }

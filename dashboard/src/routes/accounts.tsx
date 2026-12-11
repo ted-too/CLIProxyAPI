@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
+import { Check, CircleAlert, LogIn, Moon, Pause, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useState, type CSSProperties, type FormEvent } from "react";
 
 import { LimitsTable, type LimitsRow } from "@/components/limits";
@@ -7,7 +8,7 @@ import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { BrandIcon, Empty, Pill, SmallButton } from "@/components/ui";
 import { api } from "@/lib/api";
-import { maskLabel, parseTime, providerName, relative } from "@/lib/format";
+import { ago, maskLabel, parseTime, providerName } from "@/lib/format";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import type { Credential, QuotaAccount } from "@/lib/types";
@@ -83,24 +84,23 @@ function AccountsPage() {
             <State credential={credential} resting={resting} reading={reading} />
           </div>
           <p className="mt-1 truncate text-xs text-ink-subtle">
-            {created !== null && `added ${relative(created, now)} · `}
-            {requests.toLocaleString()} requests
-            {(credential.failed ?? 0) > 0 && `, ${credential.failed} failed`}
+            {created !== null &&
+              `added ${ago(created, now) === "now" ? "just now" : `${ago(created, now)} ago`} · `}
+            {requests.toLocaleString()} req
+            {(credential.failed ?? 0) > 0 && ` · ${credential.failed} failed`}
           </p>
         </div>
       ),
       trail: (
         <>
-          {reading?.action?.url && (
-            <SmallButton href={reading.action.url}>Verify account</SmallButton>
-          )}
+          {reading?.action?.url && <SmallButton href={reading.action.url}>Open Google</SmallButton>}
           {resting && (
             <SmallButton
               title="Stops waiting out the limit the provider reported and tries this account again."
               disabled={clearCooldown.isPending}
               onClick={() => clearCooldown.mutate(credential.auth_index)}
             >
-              Use again now
+              Retry now
             </SmallButton>
           )}
           {credential.disabled ? (
@@ -117,7 +117,7 @@ function AccountsPage() {
                 disabled={setDisabled.isPending}
                 onClick={() => setDisabled.mutate({ name: credential.name, disabled: true })}
               >
-                Confirm pause
+                Confirm
               </SmallButton>
               <SmallButton onClick={() => setPausing(null)}>Cancel</SmallButton>
             </>
@@ -136,8 +136,8 @@ function AccountsPage() {
           title="Accounts"
           sub={
             credentials.data
-              ? `${files.length} signed in to the hub · request counts are since it last started`
-              : "Signed in to the hub"
+              ? `${files.length} accounts · request counts since the hub last started`
+              : "Accounts signed in to the hub"
           }
         />
 
@@ -212,12 +212,36 @@ function State({
   resting: boolean;
   reading: QuotaAccount | undefined;
 }) {
-  if (credential.disabled) return <Pill tone="neutral">Paused</Pill>;
-  if (credential.requires_sign_in) return <Pill tone="bad">Needs sign-in</Pill>;
+  if (credential.disabled) {
+    return (
+      <Pill
+        tone="neutral"
+        icon={<Pause aria-hidden size={11} />}
+        tip="Takes no new conversations until you resume it."
+      >
+        Paused
+      </Pill>
+    );
+  }
+  if (credential.requires_sign_in) {
+    return (
+      <Pill
+        tone="bad"
+        icon={<LogIn aria-hidden size={11} />}
+        tip="The provider wants this account signed in again."
+      >
+        Sign in
+      </Pill>
+    );
+  }
   if (reading?.action?.kind === "verify_account") {
     return (
-      <Pill tone="warning" title={reading.action.message}>
-        Needs verification
+      <Pill
+        tone="warning"
+        icon={<ShieldAlert aria-hidden size={12} />}
+        tip={reading.action.message}
+      >
+        Verify
       </Pill>
     );
   }
@@ -225,7 +249,8 @@ function State({
     return (
       <Pill
         tone="warning"
-        title={credential.status_message || "Resting after the provider reported a limit."}
+        icon={<Moon aria-hidden size={11} />}
+        tip={credential.status_message || "Resting after the provider reported a limit."}
       >
         Resting
       </Pill>
@@ -233,12 +258,20 @@ function State({
   }
   if (credential.unavailable || credential.status === "error") {
     return (
-      <Pill tone="bad" title={credential.status_message}>
-        Unavailable
+      <Pill
+        tone="bad"
+        icon={<CircleAlert aria-hidden size={11} />}
+        tip={credential.status_message || "The hub cannot use this account right now."}
+      >
+        Down
       </Pill>
     );
   }
-  return <Pill tone="good">Active</Pill>;
+  return (
+    <Pill tone="good" icon={<Check aria-hidden size={11} />}>
+      Active
+    </Pill>
+  );
 }
 
 /** Signs a new account in: open the provider's page, then paste back the address it lands on. */

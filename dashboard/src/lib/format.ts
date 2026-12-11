@@ -27,19 +27,8 @@ const dayTime = new Intl.DateTimeFormat(undefined, {
   hour: "numeric",
   minute: "2-digit",
 });
-const dateTime = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
 const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-
-/** "Tue 10:00 am" within a week of now, "Dec 16, 2:15 pm" beyond. */
-export function when(ms: number, now: number): string {
-  return Math.abs(ms - now) < 6 * DAY ? dayTime.format(ms) : dateTime.format(ms);
-}
 
 export const formatDate = (ms: number) => shortDate.format(ms);
 /** "Fri 23", whatever order the locale would put them in. */
@@ -87,4 +76,27 @@ export const PROVIDER_NAMES: Record<string, string> = {
 
 export function providerName(provider: string): string {
   return PROVIDER_NAMES[provider] ?? provider.charAt(0).toUpperCase() + provider.slice(1);
+}
+
+/** How long ago, in as few characters as it takes: "now", "2m", "3h", "5d". */
+export function ago(ms: number, now: number): string {
+  const delta = Math.abs(now - ms);
+  if (delta < MINUTE) return "now";
+  if (delta < HOUR) return `${Math.floor(delta / MINUTE)}m`;
+  if (delta < 2 * DAY) return `${Math.floor(delta / HOUR)}h`;
+  return `${Math.floor(delta / DAY)}d`;
+}
+
+/** A span of time in its two largest units: "1h 35m", "2d 9h", "12m". */
+export function span(ms: number): string {
+  const abs = Math.abs(ms);
+  if (abs < HOUR) return `${Math.max(1, Math.round(abs / MINUTE))}m`;
+  if (abs < DAY) return `${Math.floor(abs / HOUR)}h ${Math.floor((abs % HOUR) / MINUTE)}m`;
+  return `${Math.floor(abs / DAY)}d ${Math.floor((abs % DAY) / HOUR)}h`;
+}
+
+/** A moment, as short as it can be said: the time today, the weekday this week, the date beyond. */
+export function shortWhen(ms: number, now: number): string {
+  if (new Date(ms).toDateString() === new Date(now).toDateString()) return timeOfDay.format(ms);
+  return Math.abs(ms - now) < 6 * DAY ? dayTime.format(ms) : shortDate.format(ms);
 }

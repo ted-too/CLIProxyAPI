@@ -1,6 +1,7 @@
+import { RotateCw, ShieldAlert } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 
-import { formatMoment, parseTime, percent, relative } from "@/lib/format";
+import { formatMoment, parseTime, percent, relative, shortWhen, span } from "@/lib/format";
 import type { QuotaWindow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -57,7 +58,12 @@ function LimitCell({
   now: number;
   color: string;
 }) {
-  if (!window) return <span className="text-[13px] text-ink-subtle">No such limit</span>;
+  if (!window)
+    return (
+      <span className="text-[13px] text-ink-subtle" title="This account has no such limit.">
+        –
+      </span>
+    );
   const reset = parseTime(window.resets_at);
   const rolledOver = reset !== null && reset <= now;
   const used = rolledOver ? 0 : Math.max(0, Math.min(100, window.used_percent));
@@ -68,16 +74,16 @@ function LimitCell({
   const started = reset !== null && !rolledOver && used > 0;
   return (
     <div className="min-w-0">
-      <div className="flex items-baseline gap-2">
+      <div className="flex items-center gap-1.5">
         <span
           className={cn(
             "text-[13px] font-medium tabular-nums",
             empty ? "text-critical" : tight ? "text-warning" : "text-ink",
           )}
         >
-          {empty ? "Used up" : `${percent(left, 0)} left`}
+          {empty ? "Used up" : percent(left, 0)}
         </span>
-        {tight && <span className="text-[11px] text-ink-subtle">in reserve</span>}
+        {tight && <ShieldAlert aria-label="In reserve" size={12} className="text-warning" />}
       </div>
       <div
         role="meter"
@@ -107,14 +113,22 @@ function LimitCell({
           />
         )}
       </div>
-      <div className="mt-1 truncate text-[11px] text-ink-subtle">
+      <div
+        className="mt-1 flex items-center gap-1 truncate text-[11px] tabular-nums text-ink-subtle"
+        title={
+          started && reset !== null
+            ? `Refills ${formatMoment(reset)}, ${relative(reset, now)}`
+            : "Full. Its clock starts on first use."
+        }
+      >
         {started && reset !== null ? (
           <>
-            refills <span className="text-ink-muted">{formatMoment(reset)}</span> ·{" "}
-            {relative(reset, now)}
+            <RotateCw aria-hidden size={11} strokeWidth={2} />
+            <span className="text-ink-muted">{span(reset - now)}</span>
+            <span>· {shortWhen(reset, now)}</span>
           </>
         ) : (
-          "full · starts on first use"
+          "Full"
         )}
       </div>
     </div>

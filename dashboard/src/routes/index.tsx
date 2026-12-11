@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Info, RefreshCw } from "lucide-react";
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 
 import { Segmented } from "@/components/analytics-dashboard/ui";
@@ -8,8 +8,8 @@ import { PageHeader } from "@/components/page-header";
 import { ProviderTabs } from "@/components/provider-tabs";
 import { ProviderSection, type QuotaView } from "@/components/quota/provider-section";
 import { Shell } from "@/components/shell";
-import { Empty } from "@/components/ui";
-import { formatDate, parseTime, relative } from "@/lib/format";
+import { Empty, Tip } from "@/components/ui";
+import { ago, formatDate, parseTime } from "@/lib/format";
 import { historyByAccount, providersOf } from "@/lib/pool";
 import { credentialsQuery, historyQuery, useQuota, useRefreshQuota } from "@/lib/queries";
 import { useSession } from "@/lib/session";
@@ -23,15 +23,15 @@ const MAX_HISTORY_DAYS = 35;
 
 const VIEWS: { id: QuotaView; label: string }[] = [
   { id: "pool", label: "Pool" },
-  { id: "accounts", label: "By account" },
-  { id: "drain", label: "Drain rate" },
+  { id: "accounts", label: "Accounts" },
+  { id: "drain", label: "Drain" },
 ];
 const BURN_HOURS = ["1", "3", "6"] as const;
 const FUTURES = [
-  { id: "0", label: "No more use" },
-  { id: "0.5", label: "Half of now" },
-  { id: "1", label: "Same as now" },
-  { id: "2", label: "Double" },
+  { id: "0", label: "0×" },
+  { id: "0.5", label: "½×" },
+  { id: "1", label: "1×" },
+  { id: "2", label: "2×" },
 ];
 
 type Search = {
@@ -71,10 +71,12 @@ function startOfDay(ms: number): number {
 }
 
 /** A control with its label, kept together when the row wraps. */
-function Control({ label, children }: { label: string; children: ReactNode }) {
+function Control({ label, tip, children }: { label: string; tip: string; children: ReactNode }) {
   return (
     <span className="inline-flex items-center gap-2 whitespace-nowrap">
-      <span className="text-[13px] text-ink-subtle">{label}</span>
+      <Tip text={tip} side="below" className="text-[13px] text-ink-subtle">
+        {label}
+      </Tip>
       {children}
     </span>
   );
@@ -128,7 +130,7 @@ function QuotaPage() {
           title="Quota"
           sub={
             report
-              ? `${report.accounts.length} accounts · routing ${report.strategy}${lastRead > 0 ? ` · last read ${relative(lastRead, now)}` : ""}`
+              ? `${report.accounts.length} accounts · ${report.strategy}${lastRead > 0 ? ` · read ${ago(lastRead, now) === "now" ? "just now" : `${ago(lastRead, now)} ago`}` : ""}`
               : "Weekly allowance across your accounts"
           }
           actions={
@@ -144,7 +146,7 @@ function QuotaPage() {
                   size={14}
                   className={refresh.isPending ? "animate-spin" : undefined}
                 />
-                {refresh.isPending ? "Reading…" : "Refresh all"}
+                {refresh.isPending ? "Reading…" : "Refresh"}
               </span>
             </button>
           }
@@ -177,7 +179,7 @@ function QuotaPage() {
             onChange={(value) => set({ view: value })}
             options={VIEWS}
           />
-          <Control label="Burn over">
+          <Control label="Burn" tip="Hours the burn rate is measured over.">
             <Segmented
               label="Hours the burn rate is measured over"
               value={burn}
@@ -185,7 +187,10 @@ function QuotaPage() {
               options={BURN_HOURS.map((hours) => ({ id: hours, label: `${hours}h` }))}
             />
           </Control>
-          <Control label="Future use">
+          <Control
+            label="Future"
+            tip="Use from now on, compared with the measured burn rate: none, half, the same, or double."
+          >
             <Segmented
               label="Future use, compared with now"
               value={future}
@@ -267,13 +272,19 @@ function QuotaPage() {
         </div>
 
         {report && (
-          <p className="pb-2 pt-2 text-xs leading-5 text-ink-subtle">
-            Each account's weekly limit counts as 100%. The hub reads a provider when a conversation
-            uses an account or when you open this page, at most every{" "}
-            {Math.round(report.min_refresh_interval_seconds / 60)} minutes per account, and never
-            while idle. Projections assume a steady burn rate, follow the routing order, and leave
-            banked resets and 5-hour limits out.
-          </p>
+          <details className="pb-2 pt-1 text-xs leading-5 text-ink-subtle">
+            <summary className="inline-flex cursor-pointer items-center gap-1.5 hover:text-ink-muted">
+              <Info aria-hidden size={13} />
+              How these numbers work
+            </summary>
+            <p className="mt-2 max-w-[90ch]">
+              Each account's weekly limit counts as 100%. The hub reads a provider when a
+              conversation uses an account or when you open this page, at most every{" "}
+              {Math.round(report.min_refresh_interval_seconds / 60)} minutes per account, never
+              while idle. Projections assume a steady burn rate, follow the routing order, and leave
+              out banked resets and 5-hour limits.
+            </p>
+          </details>
         )}
       </div>
     </Shell>

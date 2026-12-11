@@ -6,7 +6,7 @@ import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { BrandAvatar, Empty, Pill, providerColor } from "@/components/ui";
-import { compact, maskLabel, parseTime, percent, providerName, relative } from "@/lib/format";
+import { ago, compact, maskLabel, parseTime, percent, providerName } from "@/lib/format";
 import { cacheQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import type { CacheConversation, CacheReport } from "@/lib/types";
@@ -103,7 +103,7 @@ function CachePage() {
       <div className="page-content" style={cache.isPlaceholderData ? { opacity: 0.6 } : undefined}>
         <PageHeader
           title="Cache"
-          sub="How much of each prompt was read from cache rather than sent again"
+          sub="Prompt tokens read from cache instead of sent again"
           actions={
             <Segmented
               label="Period"
@@ -135,7 +135,7 @@ function CachePage() {
                     className="text-5xl font-semibold tracking-tight text-ink"
                   />
                   <span className="text-sm text-ink-muted">
-                    of {compact(report.total.input_tokens)} input tokens read from cache
+                    of {compact(report.total.input_tokens)} tokens from cache
                   </span>
                 </div>
                 <dl className="grid grid-cols-2 gap-x-10 gap-y-3 sm:grid-cols-4">
@@ -337,17 +337,17 @@ function ConversationRow({
         </p>
         <p className="pr-sub">
           {accounts.join(", ") || "Unknown account"} ·{" "}
-          {conversation.total.requests.toLocaleString()} requests ·{" "}
-          {compact(conversation.total.input_tokens)} tokens in
-          {cold > 0 && ` · ${cold} cold ${cold === 1 ? "turn" : "turns"}`}
-          {last !== null && ` · ${relative(last, now)}`}
+          {conversation.total.requests.toLocaleString()} req ·{" "}
+          {compact(conversation.total.input_tokens)}
+          {cold > 0 && ` · ${cold} cold`}
+          {last !== null && ` · ${ago(last, now)}`}
         </p>
       </div>
       <span className="text-[13px] tabular-nums text-ink-muted">
-        {percent(conversation.total.hit_rate * 100, 0)} read
+        {percent(conversation.total.hit_rate * 100, 0)}
       </span>
       {verdict ? (
-        <Pill tone={verdict.tone} title={verdict.title}>
+        <Pill tone={verdict.tone} tip={verdict.title}>
           {verdict.label}
         </Pill>
       ) : (

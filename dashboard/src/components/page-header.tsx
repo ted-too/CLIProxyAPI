@@ -26,14 +26,13 @@ export function PageHeader({
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         <button
           type="button"
-          className="btn press"
+          className="icon-btn press has-tip tip-below tip-end"
+          data-tip={showEmails ? "Hide emails" : "Show emails"}
+          aria-label={showEmails ? "Hide emails" : "Show emails"}
           aria-pressed={showEmails}
           onClick={() => updateSession({ showEmails: !showEmails })}
         >
-          <span className="inline-flex items-center gap-1.5">
-            {showEmails ? <EyeOff aria-hidden size={14} /> : <Eye aria-hidden size={14} />}
-            {showEmails ? "Hide emails" : "Show emails"}
-          </span>
+          {showEmails ? <EyeOff aria-hidden size={16} /> : <Eye aria-hidden size={16} />}
         </button>
         {actions}
       </div>

@@ -56,35 +56,75 @@ export function providerColor(provider: string): string {
   return PROVIDER_COLORS[provider] ?? "var(--series-3)";
 }
 
-type PillTone = "good" | "warning" | "info" | "bad" | "neutral";
+type PillTone = "good" | "warning" | "info" | "bad" | "neutral" | "banked";
 
-/** A short state label in the block's pill and badge styles. The words carry the meaning. */
+/** Extra words for something terse, shown on hover and on keyboard focus. */
+export function Tip({
+  text,
+  children,
+  side = "top",
+  className,
+}: {
+  text: string;
+  children: ReactNode;
+  side?: "top" | "below";
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "has-tip outline-none",
+        side === "top" ? "tip-top" : "tip-below",
+        text.length > 36 && "tip-wrap",
+        className,
+      )}
+      data-tip={text}
+      tabIndex={0}
+    >
+      {children}
+    </span>
+  );
+}
+
+const PILL_CLASS: Record<PillTone, string> = {
+  bad: "badge badge-del",
+  banked: "badge badge-add",
+  neutral: "tag",
+  good: "pill",
+  warning: "pill",
+  info: "pill",
+};
+const PILL_KIND: Partial<Record<PillTone, string>> = {
+  good: "merged",
+  warning: "review",
+  info: "open",
+};
+
+/** A short state label: an icon and a word or two. Anything longer goes in its tip. */
 export function Pill({
   tone,
+  icon,
   children,
-  title,
+  tip,
 }: {
   tone: PillTone;
-  children: ReactNode;
-  title?: string;
+  icon?: ReactNode;
+  children?: ReactNode;
+  tip?: string;
 }) {
-  if (tone === "bad") {
-    return (
-      <span className="badge badge-del" title={title}>
-        {children}
-      </span>
-    );
-  }
-  if (tone === "neutral") {
-    return (
-      <span className="tag" title={title}>
-        {children}
-      </span>
-    );
-  }
-  const kind = tone === "good" ? "merged" : tone === "warning" ? "review" : "open";
   return (
-    <span className="pill" data-kind={kind} title={title}>
+    <span
+      className={cn(
+        PILL_CLASS[tone],
+        "inline-flex items-center gap-1 whitespace-nowrap",
+        tip && "has-tip tip-top outline-none",
+        tip && tip.length > 36 && "tip-wrap",
+      )}
+      data-kind={PILL_KIND[tone]}
+      data-tip={tip}
+      tabIndex={tip ? 0 : undefined}
+    >
+      {icon}
       {children}
     </span>
   );

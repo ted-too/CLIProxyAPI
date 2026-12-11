@@ -90,3 +90,13 @@ body {
     transition-duration: 0s !important;
   }
 }
+
+/* A tooltip with a sentence or two in it wraps instead of running off the page. */
+.obsidian-analytics-dashboard .tip-wrap::after {
+  width: max-content;
+  max-width: 280px;
+  white-space: normal;
+  line-height: 1.4;
+  font-weight: 400;
+  text-align: left;
+}
