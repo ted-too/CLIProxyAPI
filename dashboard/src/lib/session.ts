@@ -5,11 +5,12 @@ type Session = {
   key: string;
   showEmails: boolean;
   theme: "dark" | "light";
-  sidebarWidth: number;
+  /** Whether the sidebar shows its labels. Remembered, so it stays as left across pages and visits. */
+  sidebarOpen: boolean;
 };
 
 const STORAGE_KEY = "hub.session.v1";
-const DEFAULTS: Session = { key: "", showEmails: false, theme: "dark", sidebarWidth: 208 };
+const DEFAULTS: Session = { key: "", showEmails: false, theme: "dark", sidebarOpen: false };
 
 function read(): Session {
   try {

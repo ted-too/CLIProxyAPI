@@ -15,7 +15,8 @@ import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "
 import { PanelIcon } from "@/components/analytics-dashboard/icons";
 import { HubMark } from "@/components/hub-mark";
 import { useHubInfo } from "@/lib/hub-info";
-import { updateSession, useSession } from "@/lib/session";
+import { getSession, updateSession, useSession } from "@/lib/session";
+import { shortcutLabel, useShortcut } from "@/lib/use-shortcut";
 
 // The frame follows the Obsidian UI analytics-dashboard block: an icon rail,
 // a rounded window and a title bar. The block's own pages and its details
@@ -54,7 +55,9 @@ export function Shell({ title, children }: ShellProps) {
   const hubName = useHubInfo().host || "Hub";
   const navigate = useNavigate();
   const path = useRouterState({ select: (state) => state.location.pathname });
-  const [navOpen, setNavOpen] = useState(false);
+  const navOpen = session.sidebarOpen;
+  const toggleNav = () => updateSession({ sidebarOpen: !getSession().sidebarOpen });
+  useShortcut("b", toggleNav);
   const [booted, setBooted] = useState(false);
   const navId = useId();
   const activeIndex = NAV.findIndex((item) => item.to === path);
@@ -156,11 +159,12 @@ export function Shell({ title, children }: ShellProps) {
               <button
                 type="button"
                 className="icon-btn press has-tip tip-below"
-                data-tip={navOpen ? "Collapse sidebar" : "Expand sidebar"}
+                data-tip={`${navOpen ? "Collapse" : "Expand"} sidebar · ${shortcutLabel("b")}`}
                 aria-label="Sidebar"
+                aria-keyshortcuts="Control+B Meta+B"
                 aria-expanded={navOpen}
                 aria-controls={navId}
-                onClick={() => setNavOpen((open) => !open)}
+                onClick={toggleNav}
               >
                 <PanelIcon side="left" open={navOpen} size={15} />
               </button>
