@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { failingNow, nextInLine, unrecovered } from "./activity";
-import type { Problem, QuotaReport } from "./types";
+import { failingNow, groupConversations, nextInLine, unrecovered } from "./activity";
+import type { LiveConversation, Problem, QuotaReport } from "./types";
 
 const now = Date.parse("2026-12-11T04:00:00Z");
 const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
@@ -65,5 +65,58 @@ describe("nextInLine", () => {
     expect(nextInLine(report, "antigravity", "gemini-4")).toBeUndefined();
     expect(nextInLine(undefined, "claude", "x")).toBeUndefined();
     expect(nextInLine(report, "codex", "gpt")).toBeUndefined();
+  });
+});
+
+describe("groupConversations", () => {
+  const live = (
+    session_id: string,
+    minutesAgo: number,
+    requests: number,
+    parent?: string,
+  ): LiveConversation => ({
+    session_id,
+    provider: "claude",
+    model: "m",
+    auth_index: "a",
+    bound: false,
+    started_at: at(90),
+    last_at: at(minutesAgo),
+    moves: 0,
+    total: {
+      requests,
+      input_tokens: requests * 100,
+      uncached_tokens: 0,
+      cache_read_tokens: requests * 50,
+      cache_write_tokens: 0,
+      output_tokens: 0,
+      hit_rate: 0.5,
+    },
+    ...(parent ? { parent_session_id: parent } : {}),
+  });
+
+  it("folds side conversations under their parent and adds them up", () => {
+    const groups = groupConversations([
+      live("claude:s1", 20, 10),
+      live("claude:s1:agent:a", 5, 2, "claude:s1"),
+      // Nested, and named only by its id.
+      live("claude:s1:agent:a:agent:b", 1, 1),
+      live("claude:s2", 3, 7),
+    ]);
+    expect(groups.map((group) => group.main.session_id)).toEqual(["claude:s1", "claude:s2"]);
+    const first = groups[0];
+    expect(first?.side.map((side) => side.session_id)).toEqual([
+      "claude:s1:agent:a:agent:b",
+      "claude:s1:agent:a",
+    ]);
+    expect(first?.total.requests).toBe(13);
+    expect(first?.total.hit_rate).toBe(0.5);
+    expect(first?.lastAt).toBe(now - 60_000);
+  });
+
+  it("leaves a side conversation on its own when its parent is not listed", () => {
+    const groups = groupConversations([live("claude:gone:agent:a", 2, 3, "claude:gone")]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.side).toEqual([]);
   });
 });

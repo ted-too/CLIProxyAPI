@@ -278,6 +278,8 @@ Asks no provider.
   first: `session_id`, `provider`, `model` (the model with the most requests,
   so a client's side calls do not stand for it), `auth_index` (the credential
   that last served that model), `prompt_tokens` (its latest prompt size),
+  `parent_session_id` (set on a side conversation, such as a subagent's;
+  the dashboard folds those under their parent),
   `bound` and `bound_auth_index` (where session affinity sends its next
   request, when the lookup can see it: bindings made under a client scope
   are not visible to it, so `bound: false` does not mean free), `started_at`, `last_at`, `moves`, `total`. Only finished requests

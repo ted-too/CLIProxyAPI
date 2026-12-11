@@ -1,7 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
-import { ArrowLeftRight, ArrowRight, Check, Info, Moon, ShieldCheck } from "lucide-react";
-import { useId, useMemo, useState, type CSSProperties } from "react";
+import {
+  ArrowLeftRight,
+  ArrowRight,
+  Check,
+  ChevronRight,
+  CornerDownRight,
+  Info,
+  Moon,
+  ShieldCheck,
+} from "lucide-react";
+import { Fragment, useId, useMemo, useState, type CSSProperties } from "react";
 
 import { Segmented } from "@/components/analytics-dashboard/ui";
 import { Modal } from "@/components/modal";
@@ -10,12 +19,12 @@ import { problemKind } from "@/components/problems";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
 import { BrandIcon, Empty, Pill, Tip } from "@/components/ui";
-import { ACTIVE_MS, nextInLine, unrecovered } from "@/lib/activity";
+import { ACTIVE_MS, groupConversations, nextInLine, unrecovered } from "@/lib/activity";
 import { api } from "@/lib/api";
 import { ago, compact, maskLabel, parseTime, percent } from "@/lib/format";
 import { activityQuery, credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
-import type { LiveConversation, Problem } from "@/lib/types";
+import type { CacheTally, LiveConversation, Problem } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 
 const SHOWN = ["all", "failures", "moves"] as const;
@@ -67,6 +76,8 @@ function ActivityPage() {
   const credentials = useQuery(credentialsQuery);
   const [moving, setMoving] = useState<LiveConversation | null>(null);
   const [all, setAll] = useState(false);
+  /** The conversations whose side conversations are shown. */
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const release = useMutation({
     mutationFn: (sessionId: string) => api.releaseConversation(sessionId),
     onSuccess: () => setMoving(null),
@@ -87,9 +98,9 @@ function ActivityPage() {
 
   const conversations = activity.data?.conversations ?? [];
   const problems = activity.data?.problems ?? [];
-  const active = conversations.filter(
-    (conversation) => now - (parseTime(conversation.last_at) ?? 0) <= ACTIVE_MS,
-  ).length;
+  // Subagents and side calls are folded under the conversation they belong to.
+  const groups = groupConversations(conversations);
+  const active = groups.filter((group) => now - group.lastAt <= ACTIVE_MS).length;
   const failures = problems.filter((problem) => problem.kind !== "moved");
   const listed =
     show === "all"
@@ -110,7 +121,7 @@ function ActivityPage() {
               ? "What is running and what went wrong"
               : quiet
                 ? "Quiet for the last hour"
-                : `${active} active · ${conversations.length} in the last hour · ${open} failed today`
+                : `${active} active · ${groups.length} in the last hour · ${open} failed today`
           }
         />
 
@@ -168,19 +179,47 @@ function ActivityPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {conversations.map((conversation) => (
-                      <ConversationRow
-                        key={conversation.session_id}
-                        conversation={conversation}
-                        now={now}
-                        name={name}
-                        fixed={fixedWhy(conversation, nextFor(conversation))}
-                        onMove={() => {
-                          release.reset();
-                          setMoving(conversation);
-                        }}
-                      />
-                    ))}
+                    {groups.map((group) => {
+                      const isOpen = unfolded.has(group.main.session_id);
+                      return (
+                        <Fragment key={group.main.session_id}>
+                          <ConversationRow
+                            conversation={group.main}
+                            total={group.total}
+                            last={group.lastAt}
+                            now={now}
+                            name={name}
+                            side={group.side.length}
+                            open={isOpen}
+                            onToggle={() =>
+                              setUnfolded((current) => {
+                                const next = new Set(current);
+                                if (!next.delete(group.main.session_id))
+                                  next.add(group.main.session_id);
+                                return next;
+                              })
+                            }
+                            fixed={fixedWhy(group.main, nextFor(group.main))}
+                            onMove={() => {
+                              release.reset();
+                              setMoving(group.main);
+                            }}
+                          />
+                          {isOpen &&
+                            group.side.map((side) => (
+                              <ConversationRow
+                                key={side.session_id}
+                                conversation={side}
+                                total={side.total}
+                                last={parseTime(side.last_at)}
+                                now={now}
+                                name={name}
+                                child
+                              />
+                            ))}
+                        </Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -262,19 +301,34 @@ function ActivityPage() {
 
 function ConversationRow({
   conversation,
+  total,
+  last,
   now,
   name,
-  fixed,
+  side = 0,
+  open = false,
+  onToggle,
+  child = false,
+  fixed = "",
   onMove,
 }: {
   conversation: LiveConversation;
+  /** What the row counts: the conversation alone, or with its side conversations. */
+  total: CacheTally;
+  /** When the row last finished a request. */
+  last: number | null;
   now: number;
   name: (authIndex: string) => string;
+  /** How many side conversations are folded under it. */
+  side?: number;
+  open?: boolean;
+  onToggle?: () => void;
+  /** A side conversation, shown under its parent. */
+  child?: boolean;
   /** Why it cannot be moved; empty when it can. */
-  fixed: string;
-  onMove: () => void;
+  fixed?: string;
+  onMove?: () => void;
 }) {
-  const last = parseTime(conversation.last_at);
   const isActive = last !== null && now - last <= ACTIVE_MS;
   const elsewhere =
     conversation.bound &&
@@ -282,14 +336,39 @@ function ConversationRow({
     conversation.bound_auth_index !== conversation.auth_index;
   return (
     <tr className="border-b border-line last:border-b-0">
-      <td className="py-3 pr-4">
+      <td className={`pr-4 ${child ? "py-2 pl-[30px]" : "py-3"}`}>
         <div className="flex items-center gap-3">
-          <BrandIcon provider={conversation.provider} size={18} />
+          {child ? (
+            <CornerDownRight aria-hidden size={14} className="shrink-0 text-ink-subtle" />
+          ) : (
+            <BrandIcon provider={conversation.provider} size={18} />
+          )}
           <div className="min-w-0">
             <p className="flex items-center gap-2">
-              <span className="truncate font-medium text-ink">
+              <span className={`truncate text-ink ${child ? "" : "font-medium"}`}>
                 {conversation.model || "Unknown"}
               </span>
+              {side > 0 && (
+                <Tip
+                  text="Subagents and side calls it started. This row's numbers include them."
+                  tabStop={false}
+                >
+                  <button
+                    type="button"
+                    className="tag press inline-flex items-center gap-1 outline-none focus-visible:ring-2 focus-visible:ring-line-strong"
+                    aria-expanded={open}
+                    aria-label={`${side} side ${side === 1 ? "conversation" : "conversations"}`}
+                    onClick={onToggle}
+                  >
+                    <ChevronRight
+                      aria-hidden
+                      size={11}
+                      className={`transition-transform ${open ? "rotate-90" : ""}`}
+                    />
+                    {side}
+                  </button>
+                </Tip>
+              )}
               {conversation.moves > 0 && (
                 <Pill
                   tone="neutral"
@@ -317,7 +396,7 @@ function ConversationRow({
           </div>
         </div>
       </td>
-      <td className="py-3 pr-4">
+      <td className={`pr-4 ${child ? "py-2" : "py-3"}`}>
         <span className="flex items-center gap-2 tabular-nums text-ink-muted">
           <span
             aria-hidden
@@ -327,27 +406,33 @@ function ConversationRow({
           <span className="sr-only">{isActive ? "active" : "idle"}</span>
         </span>
       </td>
-      <td className="py-3 pr-4 text-right tabular-nums text-ink max-md:hidden">
-        {conversation.total.requests.toLocaleString()}
+      <td
+        className={`pr-4 text-right tabular-nums max-md:hidden ${child ? "py-2 text-ink-muted" : "py-3 text-ink"}`}
+      >
+        {total.requests.toLocaleString()}
       </td>
-      <td className="py-3 pr-4 text-right tabular-nums text-ink-muted max-md:hidden">
-        {compact(conversation.total.input_tokens)}
+      <td
+        className={`pr-4 text-right tabular-nums text-ink-muted max-md:hidden ${child ? "py-2" : "py-3"}`}
+      >
+        {compact(total.input_tokens)}
       </td>
-      <td className="py-3 pr-4 text-right tabular-nums text-ink-muted">
-        {percent(conversation.total.hit_rate * 100, 0)}
+      <td className={`pr-4 text-right tabular-nums text-ink-muted ${child ? "py-2" : "py-3"}`}>
+        {percent(total.hit_rate * 100, 0)}
       </td>
-      <td className="py-3 text-right">
-        <Tip text={fixed || "Move: route its next request afresh."} tabStop={false}>
-          <button
-            type="button"
-            className="icon-btn press text-ink-muted disabled:pointer-events-none disabled:opacity-35"
-            aria-label={`Move the ${conversation.model} conversation`}
-            disabled={fixed !== ""}
-            onClick={onMove}
-          >
-            <ArrowLeftRight aria-hidden size={15} />
-          </button>
-        </Tip>
+      <td className={`text-right ${child ? "py-2" : "py-3"}`}>
+        {onMove && (
+          <Tip text={fixed || "Move: route its next request afresh."} tabStop={false}>
+            <button
+              type="button"
+              className="icon-btn press text-ink-muted disabled:pointer-events-none disabled:opacity-35"
+              aria-label={`Move the ${conversation.model} conversation`}
+              disabled={fixed !== ""}
+              onClick={onMove}
+            >
+              <ArrowLeftRight aria-hidden size={15} />
+            </button>
+          </Tip>
+        )}
       </td>
     </tr>
   );

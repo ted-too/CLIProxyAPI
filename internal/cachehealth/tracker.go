@@ -218,6 +218,9 @@ type session struct {
 	// conversation belongs now, including one that was still running at the
 	// time and finished after.
 	ReleasedAt time.Time `json:"released_at"`
+	// Parent is the conversation this one was started from, such as the one
+	// an agent's subagent belongs to; empty for a conversation of its own.
+	Parent string `json:"parent,omitempty"`
 }
 
 // Tracker aggregates usage records. It implements usage.Plugin.
@@ -312,6 +315,9 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		t.sessions[sessionID] = s
 	}
 	t.dirtySessions = true
+	if parent := strings.TrimSpace(record.ParentSessionID); parent != "" && parent != sessionID {
+		s.Parent = parent
+	}
 	s.Total.add(one)
 	// Records arrive as requests finish, not as they begin: one that began
 	// before the latest known request must not turn the clock back.
@@ -444,6 +450,9 @@ type LiveConversation struct {
 	// PromptTokens is the size of that model's latest prompt: what a move to
 	// another credential sends again uncached.
 	PromptTokens int64 `json:"prompt_tokens"`
+	// ParentSessionID is the conversation this one was started from, when it
+	// is a side conversation such as a subagent's.
+	ParentSessionID string `json:"parent_session_id,omitempty"`
 	// Bound is set when the router's lookup finds the credential routing
 	// holds it on, and BoundAuthIndex is that credential: where its next
 	// request goes. Both are filled in by the management handler. The lookup
@@ -473,7 +482,8 @@ func (t *Tracker) Live(now time.Time, window time.Duration) []LiveConversation {
 		}
 		live := LiveConversation{
 			SessionID: s.ID, Provider: s.Provider, Model: s.LastModel, AuthIndex: s.LastAuthIndex,
-			StartedAt: s.StartedAt.UTC(), LastAt: s.LastAt.UTC(), Moves: s.Moves, Total: s.Total.withRate(),
+			ParentSessionID: s.Parent,
+			StartedAt:       s.StartedAt.UTC(), LastAt: s.LastAt.UTC(), Moves: s.Moves, Total: s.Total.withRate(),
 		}
 		var main *stream
 		for model, st := range s.Models {

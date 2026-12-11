@@ -303,3 +303,18 @@ func TestLiveConversationsAndRelease(t *testing.T) {
 		}
 	}
 }
+
+func TestASideConversationNamesItsParent(t *testing.T) {
+	tracker := NewTracker()
+	main := claudeTurn("claude:s1", "a", "claude-fable-5-2", start, 100, 0, 20000)
+	side := claudeTurn("claude:s1:agent:x9", "a", "claude-opus-5-5", start.Add(time.Minute), 100, 0, 20000)
+	side.ParentSessionID = "claude:s1"
+	feedAll(tracker, main, side)
+	parents := map[string]string{}
+	for _, conv := range tracker.Live(start.Add(2*time.Minute), time.Hour) {
+		parents[conv.SessionID] = conv.ParentSessionID
+	}
+	if len(parents) != 2 || parents["claude:s1"] != "" || parents["claude:s1:agent:x9"] != "claude:s1" {
+		t.Fatalf("parents %+v", parents)
+	}
+}
