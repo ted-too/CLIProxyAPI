@@ -19,7 +19,7 @@ import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
 import { BrandIcon, Empty, Pill, SmallButton } from "@/components/ui";
 import { api } from "@/lib/api";
-import { ago, maskLabel, parseTime, providerName } from "@/lib/format";
+import { ago, compact, maskLabel, parseTime, providerName } from "@/lib/format";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import type { Credential, QuotaAccount } from "@/lib/types";
@@ -216,6 +216,7 @@ function AccountsPage() {
             credential={managed}
             label={maskLabel(labelOf(managed), showEmails)}
             reading={readings.get(managed.auth_index)}
+            suggested={suggestedSize(managed.auth_index, [...readings.values()])}
             busy={
               setDisabled.isPending ||
               clearCooldown.isPending ||
@@ -242,9 +243,32 @@ function AccountsPage() {
   );
 }
 
+/**
+ * The plan size an account's measured tokens per percent suggest, taking the
+ * best-measured other account of its provider as the yardstick. Empty when
+ * either side has too little data.
+ */
+function suggestedSize(authIndex: string, accounts: QuotaAccount[]): string {
+  const self = accounts.find((account) => account.auth_index === authIndex);
+  if (!self?.measured) return "";
+  const yardstick = accounts
+    .filter(
+      (account) =>
+        account.provider === self.provider && account.auth_index !== authIndex && account.measured,
+    )
+    .toSorted((a, b) => (b.measured?.percent ?? 0) - (a.measured?.percent ?? 0))[0];
+  if (!yardstick?.measured) return "";
+  const size =
+    (self.measured.tokens_per_percent / yardstick.measured.tokens_per_percent) *
+    (yardstick.size ?? 1);
+  return size >= 10 ? size.toFixed(0) : size.toFixed(1);
+}
+
 const PLAN_SIZES = [1, 5, 10, 20];
 
 type ManageAccountProps = {
+  /** The plan size the measurements suggest, relative to a sibling account; empty when unknown. */
+  suggested: string;
   credential: Credential;
   label: string;
   reading: QuotaAccount | undefined;
@@ -271,6 +295,7 @@ function ManageAccount({
   onSize,
   onSignIn,
   onRemove,
+  suggested,
 }: ManageAccountProps) {
   const [removing, setRemoving] = useState(false);
   const resting = (credential.cooldowns ?? []).length > 0 || credential.quota_blocked === true;
@@ -291,7 +316,11 @@ function ManageAccount({
           <div className="min-w-0">
             <div className="text-[13px] font-medium text-ink">Plan size</div>
             <div className="text-xs text-ink-subtle">
-              How much a percent of this account counts for.
+              {reading?.measured
+                ? `Measured: about ${compact(reading.measured.tokens_per_percent)} tokens per 1%, over ${reading.measured.percent}% of use${
+                    suggested ? `. That suggests about ${suggested}×.` : "."
+                  }`
+                : "How much a percent of this account counts for. Not enough use yet to measure it."}
             </div>
           </div>
           <div role="radiogroup" aria-label="Plan size" className="flex gap-1">

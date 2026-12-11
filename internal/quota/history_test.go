@@ -321,3 +321,49 @@ func TestReserveBorrowsPaceFromASiblingScaledByPlanSize(t *testing.T) {
 		t.Fatalf("other provider %+v", w)
 	}
 }
+
+func tokens(authID, model string, uncached, cacheRead, output int64) usage.Record {
+	return usage.Record{
+		AuthID: authID, Provider: "claude", Model: model,
+		Detail: usage.Detail{InputTokens: uncached, CacheReadTokens: cacheRead, OutputTokens: output},
+	}
+}
+
+func TestTokensPerPercentIsMeasuredFromWhatPassesThrough(t *testing.T) {
+	tracker := NewTracker()
+	week := "2026-12-14T07:00:00Z"
+	read := func(minutes int, used float64) {
+		reading(tracker, "a", testNow.Add(time.Duration(minutes)*time.Minute), weekly(used, week))
+	}
+	spend := func(record usage.Record) {
+		tracker.mu.Lock()
+		tracker.countTokensLocked("a", record)
+		tracker.mu.Unlock()
+	}
+	measured := func() *Measured {
+		tracker.mu.Lock()
+		defer tracker.mu.Unlock()
+		return tracker.measuredLocked("a")
+	}
+
+	read(0, 10)
+	// 1M full-rate tokens and 10M read from cache count as 2M.
+	spend(tokens("a", "claude-opus-5-5", 900_000, 10_000_000, 100_000))
+	read(10, 12)
+	if measured() != nil {
+		t.Fatalf("an estimate from 2%% of movement is too early: %+v", measured())
+	}
+	spend(tokens("a", "claude-opus-5-5", 2_000_000, 0, 0))
+	read(20, 14)
+	got := measured()
+	if got == nil || got.TokensPerPercent != 1_000_000 || got.Percent != 4 {
+		t.Fatalf("measured %+v", got)
+	}
+
+	// A new week starts the count again without losing what was learned.
+	spend(tokens("a", "claude-opus-5-5", 5_000_000, 0, 0))
+	reading(tracker, "a", testNow.Add(30*time.Minute), weekly(1, "2026-12-21T07:00:00Z"))
+	if got = measured(); got == nil || got.TokensPerPercent != 1_000_000 {
+		t.Fatalf("after a reset %+v", got)
+	}
+}

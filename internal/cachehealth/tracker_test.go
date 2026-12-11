@@ -213,3 +213,23 @@ func TestAFewColdTurnsInALongConversationAreNotARewrite(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageIsAlsoTalliedPerModel(t *testing.T) {
+	tracker := NewTracker()
+	feedAll(tracker,
+		claudeTurn("s1", "a", "claude-opus-5-5", start, 100, 0, 30000),
+		claudeTurn("s1", "a", "claude-opus-5-5", start.Add(time.Minute), 100, 30000, 2000),
+		claudeTurn("s2", "b", "claude-fable-5-2", start.Add(2*time.Minute), 500, 0, 4000),
+	)
+	report := tracker.Report(context.Background(), start.Add(5*time.Minute), 0, 2)
+	if len(report.Models) != 2 || report.Models[0].Model != "claude-opus-5-5" || report.Models[0].Total.Requests != 2 || report.Models[1].Model != "claude-fable-5-2" {
+		t.Fatalf("models %+v", report.Models)
+	}
+	if report.Models[0].Provider != "claude" || report.Models[0].Total.HitRate <= 0 {
+		t.Fatalf("model entry %+v", report.Models[0])
+	}
+	// Model entries share the day record with accounts but are not accounts.
+	if len(report.Accounts) != 2 || report.Total.Requests != 3 {
+		t.Fatalf("accounts %d total %+v", len(report.Accounts), report.Total)
+	}
+}

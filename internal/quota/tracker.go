@@ -48,6 +48,8 @@ type Tracker struct {
 	burn      map[string]*burnState
 	// sizes holds the owner-set plan size of each credential; see sizes.go.
 	sizes map[string]float64
+	// measures counts tokens against each credential\'s weekly limit; see measure.go.
+	measures map[string]*measure
 	// history holds recent days of usage readings; see history.go.
 	history      map[string]dayHistory
 	historyLast  map[string]HistoryPoint
@@ -68,6 +70,7 @@ func NewTracker(sources ...Source) *Tracker {
 		attempted:    make(map[string]time.Time),
 		burn:         make(map[string]*burnState),
 		sizes:        make(map[string]float64),
+		measures:     make(map[string]*measure),
 		history:      make(map[string]dayHistory),
 		historyLast:  make(map[string]HistoryPoint),
 		historyDirty: make(map[string]bool),

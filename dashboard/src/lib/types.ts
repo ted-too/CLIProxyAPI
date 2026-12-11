@@ -32,6 +32,8 @@ export type QuotaAccount = {
   plan?: string;
   /** Plan size the owner set: 5 for a "5x" plan; 1 when unset. */
   size?: number;
+  /** Tokens it has taken to move the weekly limit one percent, once enough was observed. */
+  measured?: { tokens_per_percent: number; percent: number };
   checked_at: string;
   usage_at: string;
   error?: string;
@@ -170,6 +172,8 @@ export type CacheReport = {
   moves: number;
   resent_tokens: number;
   accounts: CacheAccount[];
+  /** The same tally per model, largest input first. */
+  models?: { provider: string; model: string; total: CacheTally }[] | null;
   conversations: CacheConversation[];
   findings: CacheFinding[] | null;
 };

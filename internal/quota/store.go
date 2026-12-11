@@ -28,6 +28,7 @@ type persistedAuth struct {
 	Snapshot  Snapshot                 `json:"snapshot"`
 	Attempted time.Time                `json:"attempted"`
 	Burn      map[string]persistedBurn `json:"burn,omitempty"`
+	Measure   *measure                 `json:"measure,omitempty"`
 }
 
 func authKey(authID string) string { return keyAuthPrefix + kvstore.HashKeyPart(authID) }
@@ -44,6 +45,10 @@ func (t *Tracker) persistLocked(authID string) (persistedAuth, bool) {
 		if strings.HasPrefix(key, prefix) && state != nil {
 			out.Burn[strings.TrimPrefix(key, prefix)] = persistedBurn{At: state.at, Used: state.used, ResetsAt: state.resetsAt, Edge: state.edge, Rate: state.rate, RateAt: state.rateAt}
 		}
+	}
+	if m := t.measures[authID]; m != nil {
+		copied := *m
+		out.Measure = &copied
 	}
 	return out, true
 }
@@ -109,6 +114,9 @@ func (t *Tracker) restore(ctx context.Context, auths []*coreauth.Auth) {
 				attempted = state.Snapshot.CheckedAt
 			}
 			t.attempted[auth.ID] = attempted
+			if state.Measure != nil {
+				t.measures[auth.ID] = state.Measure
+			}
 			for windowID, burn := range state.Burn {
 				t.burn[auth.ID+"|"+windowID] = &burnState{at: burn.At, used: burn.Used, resetsAt: burn.ResetsAt, edge: burn.Edge, rate: burn.Rate, rateAt: burn.RateAt}
 			}

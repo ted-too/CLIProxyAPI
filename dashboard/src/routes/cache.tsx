@@ -6,7 +6,7 @@ import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { BrandAvatar, Empty, Pill, providerColor } from "@/components/ui";
+import { BrandAvatar, BrandIcon, Empty, Pill, providerColor } from "@/components/ui";
 import { ago, compact, maskLabel, parseTime, percent, providerName } from "@/lib/format";
 import { cacheQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
@@ -240,6 +240,94 @@ function CachePage() {
                 )}
               </section>
             </div>
+
+            {(report.models ?? []).length > 0 && (
+              <section
+                className="card enter mb-4 p-6!"
+                style={{ "--i": 3.8 } as CSSProperties}
+                aria-labelledby={`${id}-models`}
+              >
+                <h2 id={`${id}-models`} className="mb-3 text-[15px] font-semibold text-ink">
+                  Models
+                </h2>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[640px] border-collapse text-[13px]">
+                    <thead>
+                      <tr className="border-b border-line text-left text-xs text-ink-subtle">
+                        <th scope="col" className="py-2 pr-4 font-normal">
+                          Model
+                        </th>
+                        <th scope="col" className="py-2 pr-4 text-right font-normal">
+                          Requests
+                        </th>
+                        <th scope="col" className="py-2 pr-4 text-right font-normal">
+                          Tokens in
+                        </th>
+                        <th scope="col" className="py-2 pr-4 text-right font-normal">
+                          Uncached
+                        </th>
+                        <th scope="col" className="py-2 pr-4 text-right font-normal">
+                          Out
+                        </th>
+                        <th scope="col" className="w-[26%] py-2 font-normal">
+                          From cache
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(report.models ?? []).map((entry) => (
+                        <tr
+                          key={`${entry.provider}:${entry.model}`}
+                          className="border-b border-line last:border-b-0"
+                        >
+                          <td className="py-2.5 pr-4">
+                            <span className="flex items-center gap-2">
+                              <BrandIcon provider={entry.provider} size={14} />
+                              <span className="truncate font-mono text-xs text-ink">
+                                {entry.model}
+                              </span>
+                            </span>
+                          </td>
+                          <td className="py-2.5 pr-4 text-right tabular-nums text-ink">
+                            {entry.total.requests.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 pr-4 text-right tabular-nums text-ink">
+                            {compact(entry.total.input_tokens)}
+                          </td>
+                          <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
+                            {compact(entry.total.uncached_tokens)}
+                          </td>
+                          <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
+                            {compact(entry.total.output_tokens)}
+                          </td>
+                          <td className="py-2.5">
+                            <span className="flex items-center gap-3">
+                              <span className="w-9 shrink-0 text-right tabular-nums text-ink">
+                                {percent(entry.total.hit_rate * 100, 0)}
+                              </span>
+                              <span
+                                className="relative h-1.5 flex-1 rounded-full"
+                                style={{ color: providerColor(entry.provider) }}
+                              >
+                                <span
+                                  aria-hidden
+                                  className="absolute inset-0 rounded-full bg-current opacity-15"
+                                />
+                                <span
+                                  aria-hidden
+                                  className="absolute inset-y-0 left-0 rounded-full bg-current"
+                                  style={{ width: `${Math.min(100, entry.total.hit_rate * 100)}%` }}
+                                />
+                              </span>
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
 
             {(report.findings ?? []).length > 0 && (
               <section

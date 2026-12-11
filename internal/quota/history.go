@@ -77,6 +77,7 @@ func (t *Tracker) recordLocked(snapshot Snapshot) {
 	if snapshot.AuthID == "" || snapshot.UsageAt.IsZero() {
 		return
 	}
+	t.creditLocked(snapshot)
 	at := snapshot.UsageAt.UTC()
 	date := historyDate(at)
 	for _, w := range snapshot.Windows {
@@ -142,6 +143,11 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	}
 	if auth == nil {
 		return
+	}
+	if !record.Failed {
+		t.mu.Lock()
+		t.countTokensLocked(auth.ID, record)
+		t.mu.Unlock()
 	}
 	t.view(auth, auth.ID, t.now())
 	t.refreshIfDue(auth)

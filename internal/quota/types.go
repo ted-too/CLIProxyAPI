@@ -91,6 +91,9 @@ type Snapshot struct {
 	// Size is the owner-set plan size, for adding accounts up in one unit: 5 for
 	// a "5x" plan, 1 when unset.
 	Size float64 `json:"size"`
+	// Measured is how many tokens one percent of the weekly limit has taken,
+	// once enough has been observed. It checks Size against what happened.
+	Measured *Measured `json:"measured,omitempty"`
 	// CheckedAt is the last full read (limits and banked resets).
 	CheckedAt time.Time `json:"checked_at"`
 	// UsageAt is when the usage percentages were last known: the last full

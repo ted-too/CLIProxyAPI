@@ -154,11 +154,13 @@ type Report struct {
 	ToDate   string `json:"to_date"`
 	// Persisted is false when no KV store is available and the tallies only
 	// live in memory.
-	Persisted     bool                 `json:"persisted"`
-	Total         Totals               `json:"total"`
-	Moves         int64                `json:"moves"`
-	ResentTokens  int64                `json:"resent_tokens"`
-	Accounts      []AccountReport      `json:"accounts"`
+	Persisted    bool            `json:"persisted"`
+	Total        Totals          `json:"total"`
+	Moves        int64           `json:"moves"`
+	ResentTokens int64           `json:"resent_tokens"`
+	Accounts     []AccountReport `json:"accounts"`
+	// Models is the same tally per model, largest input first.
+	Models        []ModelReport        `json:"models"`
 	Conversations []ConversationReport `json:"conversations"`
 	Findings      []Finding            `json:"findings"`
 }
@@ -273,6 +275,13 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	day := t.dayLocked(date, record.AuthID)
 	day.AuthIndex, day.Provider = record.AuthIndex, record.Provider
 	day.Totals.add(one)
+	// Per-model totals ride in the same day record, under a key no credential
+	// can have, so they are stored and expire with it.
+	if model := strings.TrimSpace(record.Model); model != "" {
+		byModel := t.dayLocked(date, modelKey(record.Provider, model))
+		byModel.Provider = record.Provider
+		byModel.Totals.add(one)
+	}
 	t.dirtyDays[date] = true
 	minute := at.Unix() / 60
 	slot := &acct.buckets[minute%hourBuckets]
@@ -461,12 +470,23 @@ func (t *Tracker) Report(ctx context.Context, now time.Time, limit, days int) Re
 		ToDate:        dates[len(dates)-1],
 		Persisted:     persisted,
 		Accounts:      []AccountReport{},
+		Models:        []ModelReport{},
 		Conversations: []ConversationReport{},
 		Findings:      []Finding{},
 	}
 	accounts := make(map[string]*AccountReport)
+	models := make(map[string]*ModelReport)
 	for _, date := range dates {
 		for id, day := range byDate[date] {
+			if provider, model, isModel := splitModelKey(id); isModel {
+				entry := models[id]
+				if entry == nil {
+					entry = &ModelReport{Provider: provider, Model: model}
+					models[id] = entry
+				}
+				entry.Total.add(day.Totals)
+				continue
+			}
 			acct := accounts[id]
 			if acct == nil {
 				acct = &AccountReport{AuthID: id, Days: []DayTotals{}}
@@ -489,6 +509,16 @@ func (t *Tracker) Report(ctx context.Context, now time.Time, limit, days int) Re
 		report.Accounts = append(report.Accounts, *acct)
 	}
 	report.Total = report.Total.withRate()
+	for _, entry := range models {
+		entry.Total = entry.Total.withRate()
+		report.Models = append(report.Models, *entry)
+	}
+	sort.Slice(report.Models, func(i, j int) bool {
+		if report.Models[i].Total.InputTokens != report.Models[j].Total.InputTokens {
+			return report.Models[i].Total.InputTokens > report.Models[j].Total.InputTokens
+		}
+		return report.Models[i].Model < report.Models[j].Model
+	})
 	sort.Slice(report.Accounts, func(i, j int) bool {
 		if report.Accounts[i].Provider != report.Accounts[j].Provider {
 			return report.Accounts[i].Provider < report.Accounts[j].Provider
@@ -565,4 +595,26 @@ func contains(list []string, value string) bool {
 // without anything being wrong.
 func rewriting(unexplained, requests int64) bool {
 	return unexplained >= 2 && unexplained*10 >= requests
+}
+
+// ModelReport is one model's tally over the reported days.
+type ModelReport struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Total    Totals `json:"total"`
+}
+
+const modelKeyPrefix = "model:"
+
+func modelKey(provider, model string) string {
+	return modelKeyPrefix + provider + "|" + model
+}
+
+func splitModelKey(key string) (provider, model string, ok bool) {
+	rest, found := strings.CutPrefix(key, modelKeyPrefix)
+	if !found {
+		return "", "", false
+	}
+	provider, model, _ = strings.Cut(rest, "|")
+	return provider, model, true
 }

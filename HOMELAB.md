@@ -199,6 +199,13 @@ accounts when sizing a reserve. It is kept in the KV store with no
 expiry and reported as `accounts[].size`. The dashboard counts each percent of
 an account as that many pool points, so a 10x and a 5x make a 1500% pool.
 
+The report also carries `accounts[].measured` once enough use has been seen:
+`tokens_per_percent` (weighted tokens it has taken to move the weekly limit by
+one percent, with cache reads counted at a tenth) and `percent` (how much
+movement that rests on). It is the check on `size`: an account twice the size
+takes twice the tokens per percent. Use of an account outside the proxy moves
+its limit without tokens being seen, so the figure is a lower bound.
+
 ### `GET /v8/management/routing/quota/history`
 
 Query: `days` (default 14, max 35). Asks no provider.
@@ -223,6 +230,7 @@ all held).
 | `total`, `moves`, `resent_tokens` | Across the reported days. |
 | `accounts[]` | `auth_index`, `provider`, `label`, `total`, `last_hour` (memory only), `days[]`. |
 | `conversations[]` | `session_id`, `provider`, `models`, `started_at`, `last_at`, `accounts`, `moves`, `resent_tokens`, `compactions`, `cold_requests`, `cache_reporting`, `verdict`, `total`. |
+| `models[]` | The same tally per model: `provider`, `model`, `total`. Largest input first. |
 | `findings[]` | `severity`, `code`, `message`, and `session_id` or `auth_index`. |
 
 Token totals carry `requests`, `input_tokens`, `uncached_tokens`,
