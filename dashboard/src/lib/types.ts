@@ -215,7 +215,7 @@ export type LiveConversation = {
   auth_index: string;
   /** The size of its latest prompt: what a move to another account sends again uncached. */
   prompt_tokens?: number;
-  /** Whether routing still holds it on an account, and which: where its next request goes. */
+  /** Set when the hub can see which account routing holds it on: where its next request goes. Unset does not mean it is free. */
   bound: boolean;
   bound_auth_index?: string;
   started_at: string;

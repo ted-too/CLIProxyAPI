@@ -279,7 +279,8 @@ Asks no provider.
   so a client's side calls do not stand for it), `auth_index` (the credential
   that last served that model), `prompt_tokens` (its latest prompt size),
   `bound` and `bound_auth_index` (where session affinity sends its next
-  request), `started_at`, `last_at`, `moves`, `total`. Only finished requests
+  request, when the lookup can see it: bindings made under a client scope
+  are not visible to it, so `bound: false` does not mean free), `started_at`, `last_at`, `moves`, `total`. Only finished requests
   are seen, so a conversation in the middle of a long answer shows the time
   of the request before it.
 - `problems`: the lines described under Recent problems, newest first:

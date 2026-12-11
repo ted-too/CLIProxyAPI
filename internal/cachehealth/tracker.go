@@ -444,9 +444,11 @@ type LiveConversation struct {
 	// PromptTokens is the size of that model's latest prompt: what a move to
 	// another credential sends again uncached.
 	PromptTokens int64 `json:"prompt_tokens"`
-	// Bound is whether routing still holds it on a credential, and
-	// BoundAuthIndex which one: where its next request goes. Both are filled
-	// in by the management handler, which can ask the router.
+	// Bound is set when the router's lookup finds the credential routing
+	// holds it on, and BoundAuthIndex is that credential: where its next
+	// request goes. Both are filled in by the management handler. The lookup
+	// does not see bindings made under a client scope, so false means
+	// unknown, not free.
 	Bound          bool      `json:"bound"`
 	BoundAuthIndex string    `json:"bound_auth_index,omitempty"`
 	StartedAt      time.Time `json:"started_at"`

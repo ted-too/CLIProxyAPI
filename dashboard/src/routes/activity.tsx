@@ -40,6 +40,11 @@ const TILE = {
   neutral: "bg-fill text-ink-muted",
 };
 
+/** A session id short enough to tell conversations apart: the start of its last part, past any "claude:" prefix. */
+function shortId(sessionId: string): string {
+  return sessionId.slice(sessionId.lastIndexOf(":") + 1).slice(0, 8);
+}
+
 /** Why a conversation cannot be moved, when it cannot; empty when it can. */
 function fixedWhy(conversation: LiveConversation, next: string | undefined): string {
   // The router will not fail over an Antigravity conversation that has changed account once.
@@ -285,14 +290,6 @@ function ConversationRow({
               <span className="truncate font-medium text-ink">
                 {conversation.model || "Unknown"}
               </span>
-              {!conversation.bound && (
-                <Pill
-                  tone="neutral"
-                  tip="Not held to an account: its next request goes to whichever is first in line."
-                >
-                  Free
-                </Pill>
-              )}
               {conversation.moves > 0 && (
                 <Pill
                   tone="neutral"
@@ -315,7 +312,7 @@ function ConversationRow({
                 </Tip>
               )}
               <span aria-hidden>·</span>
-              <span className="font-mono text-[11px]">{conversation.session_id.slice(0, 8)}</span>
+              <span className="font-mono text-[11px]">{shortId(conversation.session_id)}</span>
             </p>
           </div>
         </div>
