@@ -82,30 +82,37 @@ export function groupConversations(conversations: LiveConversation[]): Conversat
     }
     return top;
   };
-  const groups = new Map<string, ConversationGroup>();
+  const members = new Map<string, LiveConversation[]>();
   for (const conversation of conversations) {
     const main = rootOf(conversation);
-    let group = groups.get(main.session_id);
-    if (!group) {
-      group = {
-        main,
-        side: [],
-        lastAt: 0,
-        total: {
-          requests: 0,
-          input_tokens: 0,
-          uncached_tokens: 0,
-          cache_read_tokens: 0,
-          cache_write_tokens: 0,
-          output_tokens: 0,
-          hit_rate: 0,
-        },
-      };
-      groups.set(main.session_id, group);
-    }
-    if (conversation !== main) group.side.push(conversation);
-    group.lastAt = Math.max(group.lastAt, Date.parse(conversation.last_at) || 0);
-    const total = group.total;
+    const list = members.get(main.session_id) ?? [];
+    if (conversation !== main) list.push(conversation);
+    members.set(main.session_id, list);
+  }
+  const groups: ConversationGroup[] = [];
+  for (const [id, side] of members) {
+    const main = byId.get(id);
+    if (!main) continue;
+    side.sort((a, b) => Date.parse(b.last_at) - Date.parse(a.last_at));
+    groups.push({ main, side, ...addUp([main, ...side]) });
+  }
+  return groups.toSorted((a, b) => b.lastAt - a.lastAt);
+}
+
+/** Several conversations as one figure: their tallies added and the latest of their last requests. */
+export function addUp(conversations: LiveConversation[]): { total: CacheTally; lastAt: number } {
+  const total: CacheTally = {
+    requests: 0,
+    input_tokens: 0,
+    uncached_tokens: 0,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    output_tokens: 0,
+    hit_rate: 0,
+  };
+  let lastAt = 0;
+  for (const conversation of conversations) {
+    lastAt = Math.max(lastAt, Date.parse(conversation.last_at) || 0);
     total.requests += conversation.total.requests;
     total.input_tokens += conversation.total.input_tokens;
     total.uncached_tokens += conversation.total.uncached_tokens;
@@ -113,10 +120,27 @@ export function groupConversations(conversations: LiveConversation[]): Conversat
     total.cache_write_tokens += conversation.total.cache_write_tokens;
     total.output_tokens += conversation.total.output_tokens;
   }
-  for (const group of groups.values()) {
-    group.total.hit_rate =
-      group.total.input_tokens > 0 ? group.total.cache_read_tokens / group.total.input_tokens : 0;
-    group.side.sort((a, b) => Date.parse(b.last_at) - Date.parse(a.last_at));
-  }
-  return [...groups.values()].toSorted((a, b) => b.lastAt - a.lastAt);
+  total.hit_rate = total.input_tokens > 0 ? total.cache_read_tokens / total.input_tokens : 0;
+  return { total, lastAt };
+}
+
+/** A conversation of at most this many requests, with nothing started from it, is a short call. */
+const SHORT_REQUESTS = 2;
+
+/**
+ * Sets apart the short calls: one-off requests such as a client naming a
+ * chat, which arrive as conversations of their own with no parent to fold
+ * under. A conversation that has only just begun is among them until its
+ * third request.
+ */
+export function splitShort(groups: ConversationGroup[]): {
+  groups: ConversationGroup[];
+  short: LiveConversation[];
+} {
+  const isShort = (group: ConversationGroup) =>
+    group.side.length === 0 && group.total.requests <= SHORT_REQUESTS;
+  return {
+    groups: groups.filter((group) => !isShort(group)),
+    short: groups.filter(isShort).map((group) => group.main),
+  };
 }

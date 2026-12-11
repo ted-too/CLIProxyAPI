@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { failingNow, groupConversations, nextInLine, unrecovered } from "./activity";
+import { failingNow, groupConversations, nextInLine, splitShort, unrecovered } from "./activity";
 import type { LiveConversation, Problem, QuotaReport } from "./types";
 
 const now = Date.parse("2026-12-11T04:00:00Z");
@@ -112,6 +112,29 @@ describe("groupConversations", () => {
     expect(first?.total.requests).toBe(13);
     expect(first?.total.hit_rate).toBe(0.5);
     expect(first?.lastAt).toBe(now - 60_000);
+  });
+
+  it("sets short calls apart, but not a conversation with side conversations", () => {
+    const { groups, short } = splitShort(
+      groupConversations([
+        live("claude:s1", 20, 10),
+        live("claude:title", 4, 1),
+        live("claude:s3", 9, 2),
+        // Two requests of its own, but it started a subagent.
+        live("claude:s4", 8, 2),
+        live("claude:s4:agent:a", 7, 1, "claude:s4"),
+        live("claude:s5", 2, 3),
+      ]),
+    );
+    expect(groups.map((group) => group.main.session_id)).toEqual([
+      "claude:s5",
+      "claude:s4",
+      "claude:s1",
+    ]);
+    expect(short.map((conversation) => conversation.session_id)).toEqual([
+      "claude:title",
+      "claude:s3",
+    ]);
   });
 
   it("leaves a side conversation on its own when its parent is not listed", () => {

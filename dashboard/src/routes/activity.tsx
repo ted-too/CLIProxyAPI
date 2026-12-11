@@ -6,6 +6,7 @@ import {
   Check,
   ChevronRight,
   CornerDownRight,
+  Ellipsis,
   Info,
   Moon,
   ShieldCheck,
@@ -19,7 +20,14 @@ import { problemKind } from "@/components/problems";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
 import { BrandIcon, Empty, Pill, Tip } from "@/components/ui";
-import { ACTIVE_MS, groupConversations, nextInLine, unrecovered } from "@/lib/activity";
+import {
+  ACTIVE_MS,
+  addUp,
+  groupConversations,
+  nextInLine,
+  splitShort,
+  unrecovered,
+} from "@/lib/activity";
 import { api } from "@/lib/api";
 import { ago, compact, maskLabel, parseTime, percent } from "@/lib/format";
 import { activityQuery, credentialsQuery, quotaQuery } from "@/lib/queries";
@@ -38,6 +46,9 @@ export const Route = createFileRoute("/activity")({
   search: { middlewares: [stripSearchParams(DEFAULTS)] },
   component: ActivityPage,
 });
+
+/** The key the short calls unfold under; no session id is empty. */
+const SHORT = "";
 
 /** How many problems are listed before the rest are asked for. */
 const FIRST_PROBLEMS = 30;
@@ -78,6 +89,12 @@ function ActivityPage() {
   const [all, setAll] = useState(false);
   /** The conversations whose side conversations are shown. */
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (key: string) =>
+    setUnfolded((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   const release = useMutation({
     mutationFn: (sessionId: string) => api.releaseConversation(sessionId),
     onSuccess: () => setMoving(null),
@@ -99,7 +116,9 @@ function ActivityPage() {
   const conversations = activity.data?.conversations ?? [];
   const problems = activity.data?.problems ?? [];
   // Subagents and side calls are folded under the conversation they belong to.
-  const groups = groupConversations(conversations);
+  // One-off calls with no parent are gathered into one row at the bottom.
+  const { groups, short } = splitShort(groupConversations(conversations));
+  const shortSum = addUp(short);
   const active = groups.filter((group) => now - group.lastAt <= ACTIVE_MS).length;
   const failures = problems.filter((problem) => problem.kind !== "moved");
   const listed =
@@ -121,7 +140,7 @@ function ActivityPage() {
               ? "What is running and what went wrong"
               : quiet
                 ? "Quiet for the last hour"
-                : `${active} active · ${groups.length} in the last hour · ${open} failed today`
+                : `${active} active · ${groups.length} in the last hour${short.length > 0 ? ` · ${short.length} short` : ""} · ${open} failed today`
           }
         />
 
@@ -191,14 +210,7 @@ function ActivityPage() {
                             name={name}
                             side={group.side.length}
                             open={isOpen}
-                            onToggle={() =>
-                              setUnfolded((current) => {
-                                const next = new Set(current);
-                                if (!next.delete(group.main.session_id))
-                                  next.add(group.main.session_id);
-                                return next;
-                              })
-                            }
+                            onToggle={() => toggle(group.main.session_id)}
                             fixed={fixedWhy(group.main, nextFor(group.main))}
                             onMove={() => {
                               release.reset();
@@ -220,6 +232,31 @@ function ActivityPage() {
                         </Fragment>
                       );
                     })}
+                    {short.length > 0 && (
+                      <>
+                        <ShortRow
+                          count={short.length}
+                          total={shortSum.total}
+                          last={shortSum.lastAt}
+                          now={now}
+                          open={unfolded.has(SHORT)}
+                          onToggle={() => toggle(SHORT)}
+                        />
+                        {unfolded.has(SHORT) &&
+                          short.map((call) => (
+                            <ConversationRow
+                              key={call.session_id}
+                              conversation={call}
+                              total={call.total}
+                              last={parseTime(call.last_at)}
+                              now={now}
+                              name={name}
+                              child
+                              brand
+                            />
+                          ))}
+                      </>
+                    )}
                   </tbody>
                 </table>
               )}
@@ -309,6 +346,7 @@ function ConversationRow({
   open = false,
   onToggle,
   child = false,
+  brand = false,
   fixed = "",
   onMove,
 }: {
@@ -325,6 +363,8 @@ function ConversationRow({
   onToggle?: () => void;
   /** A side conversation, shown under its parent. */
   child?: boolean;
+  /** Show the provider's mark on a child row: short calls are from several providers. */
+  brand?: boolean;
   /** Why it cannot be moved; empty when it can. */
   fixed?: string;
   onMove?: () => void;
@@ -338,7 +378,9 @@ function ConversationRow({
     <tr className="border-b border-line last:border-b-0">
       <td className={`pr-4 ${child ? "py-2 pl-[30px]" : "py-3"}`}>
         <div className="flex items-center gap-3">
-          {child ? (
+          {child && brand ? (
+            <BrandIcon provider={conversation.provider} size={14} />
+          ) : child ? (
             <CornerDownRight aria-hidden size={14} className="shrink-0 text-ink-subtle" />
           ) : (
             <BrandIcon provider={conversation.provider} size={18} />
@@ -434,6 +476,79 @@ function ConversationRow({
           </Tip>
         )}
       </td>
+    </tr>
+  );
+}
+
+/** The short calls as one row: how many, and what they add up to. */
+function ShortRow({
+  count,
+  total,
+  last,
+  now,
+  open,
+  onToggle,
+}: {
+  count: number;
+  total: CacheTally;
+  last: number;
+  now: number;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const isActive = now - last <= ACTIVE_MS;
+  return (
+    <tr className="border-b border-line last:border-b-0">
+      <td className="py-3 pr-4">
+        <div className="flex items-center gap-3">
+          <span className="flex size-[18px] shrink-0 items-center justify-center text-ink-subtle">
+            <Ellipsis aria-hidden size={16} />
+          </span>
+          <div className="min-w-0">
+            <p className="flex items-center gap-2">
+              <span className="font-medium text-ink">Short calls</span>
+              <Tip
+                text="One or two requests each, with no conversation to fold under: a client naming a chat, a quick check. A new conversation is here until its third request."
+                tabStop={false}
+              >
+                <button
+                  type="button"
+                  className="tag press inline-flex items-center gap-1 outline-none focus-visible:ring-2 focus-visible:ring-line-strong"
+                  aria-expanded={open}
+                  aria-label={`${count} short ${count === 1 ? "call" : "calls"}`}
+                  onClick={onToggle}
+                >
+                  <ChevronRight
+                    aria-hidden
+                    size={11}
+                    className={`transition-transform ${open ? "rotate-90" : ""}`}
+                  />
+                  {count}
+                </button>
+              </Tip>
+            </p>
+          </div>
+        </div>
+      </td>
+      <td className="py-3 pr-4">
+        <span className="flex items-center gap-2 tabular-nums text-ink-muted">
+          <span
+            aria-hidden
+            className={`size-1.5 shrink-0 rounded-full ${isActive ? "bg-good" : "bg-line-strong"}`}
+          />
+          {ago(last, now)}
+        </span>
+      </td>
+      <td className="py-3 pr-4 text-right tabular-nums text-ink max-md:hidden">
+        {total.requests.toLocaleString()}
+      </td>
+      <td className="py-3 pr-4 text-right tabular-nums text-ink-muted max-md:hidden">
+        {compact(total.input_tokens)}
+      </td>
+      <td className="py-3 pr-4 text-right tabular-nums text-ink-muted">
+        {percent(total.hit_rate * 100, 0)}
+      </td>
+      <td />
     </tr>
   );
 }
