@@ -20,8 +20,13 @@ const (
 	ResetBasisNearLimit    = "near_limit"
 	// ResetBasisHeld marks a credential keeping what it has left for
 	// conversations on models no other credential can serve.
-	ResetBasisHeld    = "held"
-	ResetBasisUnknown = "unknown"
+	ResetBasisHeld = "held"
+	// ResetBasisUnstarted marks a credential with a long limit whose clock
+	// has not started. Nothing is lost by a set time yet, but every hour it
+	// idles puts its next reset an hour further off, so one new session is
+	// sent there first to start it.
+	ResetBasisUnstarted = "unstarted"
+	ResetBasisUnknown   = "unknown"
 )
 
 // refuseWhenOnlyHeld decides what happens to a request for a model other
@@ -60,6 +65,14 @@ type ResetOutlook struct {
 // ResetOutlookSource supplies quota outlooks to SoonestResetSelector.
 type ResetOutlookSource interface {
 	ResetOutlook(auth *Auth, model string, now time.Time) ResetOutlook
+}
+
+// ClockStarter is implemented by an outlook source that wants to be told
+// when a session was sent to a credential to start a limit's clock. It can
+// then stop reporting ResetBasisUnstarted for that limit, so that one
+// session is sent and not every new one until the provider shows the clock.
+type ClockStarter interface {
+	NoteClockStart(auth *Auth, limitID string, now time.Time)
 }
 
 // SessionHistorySource reports which credential last served a session. It
@@ -115,10 +128,16 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 
 	var dated, undated, nearLimit, exhausted, held []*Auth
 	var heldUntil time.Time
+	var unstarted *Auth
+	var unstartedLimit string
 	deadlines := make(map[string]ResetOutlook, len(available))
 	for _, candidate := range available {
 		outlook := s.Source.ResetOutlook(candidate, limited, now)
 		switch {
+		case outlook.Known && !outlook.Blocked && outlook.Basis == ResetBasisUnstarted:
+			if unstarted == nil || candidate.ID < unstarted.ID {
+				unstarted, unstartedLimit = candidate, outlook.BasisID
+			}
 		case outlook.Known && outlook.Blocked && outlook.Basis == ResetBasisHeld:
 			held = append(held, candidate)
 			if heldUntil.IsZero() || (!outlook.RetryAt.IsZero() && outlook.RetryAt.Before(heldUntil)) {
@@ -134,6 +153,15 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 		default:
 			undated = append(undated, candidate)
 		}
+	}
+	// A clock that has not started comes before any deadline: the session
+	// that starts it costs nothing elsewhere, and the source is told so the
+	// next one is ranked as usual.
+	if unstarted != nil {
+		if starter, ok := s.Source.(ClockStarter); ok {
+			starter.NoteClockStart(unstarted, unstartedLimit, now)
+		}
+		return unstarted, nil
 	}
 	if len(dated) > 0 {
 		sort.SliceStable(dated, func(i, j int) bool {

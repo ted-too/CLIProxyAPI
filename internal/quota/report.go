@@ -225,7 +225,8 @@ func holdNames(snapshot Snapshot, fragment string) bool {
 	return false
 }
 
-// rank mirrors SoonestResetSelector: dated accounts by deadline, then
+// rank mirrors SoonestResetSelector: an account whose clock has not started,
+// then dated accounts by deadline, then
 // accounts with nothing at stake or no data, then those near a limit, then
 // exhausted ones, then those keeping what they have left for work only they
 // can serve. elsewhere says whether another credential can serve the model.
@@ -240,6 +241,8 @@ func rank(group []Snapshot, model string, elsewhere func(Snapshot, string) bool,
 		outlook := outlookFor(snapshot, model, elsewhere(snapshot, model), now)
 		e := entry{account: RankedAccount{AuthIndex: snapshot.AuthIndex, Label: snapshot.Label, Basis: outlook.Basis, BasisID: outlook.BasisID, Blocked: outlook.Blocked}, class: 1}
 		switch {
+		case outlook.Known && !outlook.Blocked && outlook.Basis == coreauth.ResetBasisUnstarted:
+			e.class = -1
 		case outlook.Known && outlook.Blocked && outlook.Basis == coreauth.ResetBasisHeld:
 			e.class = 4
 		case outlook.Known && outlook.Blocked && outlook.Basis == coreauth.ResetBasisNearLimit:

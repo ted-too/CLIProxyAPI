@@ -66,6 +66,9 @@ type Tracker struct {
 	mix     map[string]*workMix
 	serves  func(authID, model string) bool
 	release func(sessionID string)
+	// clockSent is when a session was last sent to a credential to start a
+	// window's clock, by credential and window; see start.go.
+	clockSent map[string]time.Time
 	// scopes holds, per credential and window, the models seen drawing on a
 	// limit its name does not cover; see scope.go.
 	scopes      map[string]map[string]map[string]time.Time
@@ -96,6 +99,7 @@ func NewTracker(sources ...Source) *Tracker {
 		live:            make(map[string]map[string]map[string]time.Time),
 		mix:             make(map[string]*workMix),
 		scopes:          make(map[string]map[string]map[string]time.Time),
+		clockSent:       make(map[string]time.Time),
 		ctx:             context.Background(),
 		now:             time.Now,
 	}
@@ -422,7 +426,7 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 			out.Secondary = at
 		}
 	}
-	nearLimit, held := "", ""
+	nearLimit, held, unstarted := "", "", ""
 	var heldUntil time.Time
 	for _, w := range snapshot.Windows {
 		if !w.AppliesTo(model) {
@@ -466,6 +470,9 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 		}
 		if w.ResetsAt != nil {
 			consider(w.ResetsAt.Truncate(time.Second), coreauth.ResetBasisWindowReset, w.ID)
+		} else if unstarted == "" && !w.Starting && w.UsedPercent <= 0 {
+			// Nothing used and no reset time: its clock has not started.
+			unstarted = w.ID
 		}
 	}
 	if held != "" {
@@ -473,6 +480,11 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 	}
 	if nearLimit != "" {
 		return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisNearLimit, BasisID: nearLimit}
+	}
+	// A long limit whose clock has not started: one session goes there to
+	// start it, ahead of any deadline (start.go).
+	if unstarted != "" {
+		return coreauth.ResetOutlook{Known: true, Basis: coreauth.ResetBasisUnstarted, BasisID: unstarted}
 	}
 	for _, reset := range snapshot.BankedResets {
 		if reset.Count <= 0 || reset.ExpiresAt == nil || !reset.ExpiresAt.After(now) || !(reset.Usable || reset.RequiresLimit) {

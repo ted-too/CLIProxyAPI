@@ -121,6 +121,7 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 	for i := range windows {
 		w := &windows[i]
 		w.AlsoModels = t.alsoModelsLocked(authID, *w)
+		w.Starting = t.startingLocked(authID, *w, now)
 		key := authID + "|" + w.ID
 		state := t.burn[key]
 		if state == nil {

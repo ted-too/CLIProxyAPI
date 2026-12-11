@@ -166,6 +166,42 @@ func TestSoonestResetSelectorBreaksTiesOnNextDeadline(t *testing.T) {
 	}
 }
 
+// startableOutlooks is told when a session is sent to start a clock, and
+// from then reports the credential as having nothing at stake.
+type startableOutlooks struct {
+	*fakeOutlooks
+	started []string
+}
+
+func (s *startableOutlooks) NoteClockStart(auth *Auth, limitID string, _ time.Time) {
+	s.started = append(s.started, auth.ID+"/"+limitID)
+	s.set(auth.ID, ResetOutlook{Known: true, Basis: ResetBasisNoDeadline})
+}
+
+func TestSoonestResetSelectorStartsAnIdleClockWithOneSession(t *testing.T) {
+	source := &startableOutlooks{fakeOutlooks: &fakeOutlooks{outlooks: map[string]ResetOutlook{
+		"a": dated(10 * time.Hour),
+		"b": {Known: true, Basis: ResetBasisUnstarted, BasisID: "weekly"},
+		"c": {Known: true, Blocked: true, Basis: ResetBasisExhausted},
+	}}}
+	selector := &SoonestResetSelector{Source: source}
+	auths := soonestTestAuths("a", "b", "c")
+	// The idle clock comes before the deadline, and the source is told.
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, auths); got != "b" {
+		t.Fatalf("pick = %q, want b", got)
+	}
+	if len(source.started) != 1 || source.started[0] != "b/weekly" {
+		t.Fatalf("source told %v", source.started)
+	}
+	// The next session is ranked as usual.
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, auths); got != "a" {
+		t.Fatalf("second pick = %q, want a", got)
+	}
+	if len(source.started) != 1 {
+		t.Fatalf("a second session was sent to start the clock: %v", source.started)
+	}
+}
+
 type fakeHistory map[string]string
 
 func (f fakeHistory) LastCredential(sessionID string, _ time.Time) (string, bool) {

@@ -50,6 +50,9 @@ type Window struct {
 	// Hold is set while part of the window is kept for conversations on
 	// models no other account can serve.
 	Hold *Hold `json:"hold,omitempty"`
+	// Starting is set once a new session has been sent to the account to
+	// start this window's clock, until the provider shows the clock.
+	Starting bool `json:"starting,omitempty"`
 }
 
 // Hold is the share of a window an account keeps for work only it can do.

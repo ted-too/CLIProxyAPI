@@ -200,12 +200,26 @@ Credentials without data are rotated evenly. Those inside a reserve come
 after everything with room, then exhausted ones, and last those holding what
 they have left for work only they can serve (above).
 
+A long limit starts counting down at its first use. An account that has
+never been used, or whose week has just rolled over, has no deadline, so it
+would rank behind every account that has one and sit untouched while its next
+reset slips a day for every day it idles. One new session is therefore sent
+to such an account first (`unstarted`), ahead of any deadline. The tracker is
+told, marks the window `starting`, and ranks the account as usual again. The
+provider's next report shows the clock. If it still shows none 15 minutes
+later, another session is sent. Session windows are left out.
+
+Antigravity reports a window nobody has used with a reset time of "now plus
+the whole window", which moves with every read. The tracker reads that as a
+clock that has not started, not as a deadline.
+
 It runs as the session-affinity fallback, so bound sessions keep their
 credential. After a restart, when bindings are gone, a session seen within
 the last hour goes back to the credential that served it (from the cache
 tallies below), unless that credential is exhausted.
 
-Code: `sdk/cliproxy/auth/selector_soonest_reset.go`.
+Code: `sdk/cliproxy/auth/selector_soonest_reset.go`,
+`internal/quota/start.go`.
 
 ### Cache health
 
@@ -306,13 +320,13 @@ Query: `model` (return only the order this model gets), `refresh`:
 | `min_refresh_interval_seconds` | Shortest gap between two reads of one credential. |
 | `accounts[]` | `auth_index`, `provider`, `label`, `plan`, `checked_at` (last full read), `usage_at` (last usage figures), `error`. |
 | `accounts[].models`, `accounts[].exclusive_models` | The model IDs the account reports, and those among them no other credential can serve. Absent for providers that cannot list models. |
-| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `also_models` (models the limit covers beyond those it names), `used_percent`, `resets_at`, `burn_percent_per_minute` (measured, omitted while zero), `reserve_percent`, and `hold` while a share is kept for exclusive work: `percent`, `models`, `conversations`, `until`. |
+| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `also_models` (models the limit covers beyond those it names), `used_percent`, `resets_at`, `burn_percent_per_minute` (measured, omitted while zero), `reserve_percent`, `hold` while a share is kept for exclusive work (`percent`, `models`, `conversations`, `until`), and `starting` once a session has been sent to start the window's clock. |
 | `accounts[].banked_resets[]` | `id`, `label`, `clears` (window IDs), `count`, `expires_at`, `usable`, `requires_limit`, `unavailable_reason`. |
 | `routing[]` | One entry per `provider` and model family: `models` (name fragments the order applies to; absent means every model no other entry of the provider names) and `order[]` of `rank`, `auth_index`, `label`, `deadline`, `basis`, `basis_id`, `blocked`. |
 | `recommendations[]` | One per banked reset: `action`, `reason`, `message`, `urgency`, `expires_at`, `redeem_by`, `refills[]`. |
 
-`basis` is one of `window_reset`, `banked_reset_expiry`, `no_deadline`,
-`exhausted`, `near_limit`, `held`, `unknown`. With `model` set, `order[]`
+`basis` is one of `unstarted`, `window_reset`, `banked_reset_expiry`,
+`no_deadline`, `exhausted`, `near_limit`, `held`, `unknown`. With `model` set, `order[]`
 lists only the accounts that can serve that model.
 
 `action` is one of `redeem_now` (a limit is used up on every account of the

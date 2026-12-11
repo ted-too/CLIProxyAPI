@@ -99,7 +99,7 @@ func TestParseClaudeUsageWithoutGrantsWhenIneligible(t *testing.T) {
 }
 
 func TestParseAntigravityQuota(t *testing.T) {
-	windows, resets := parseAntigravityQuota([]byte(antigravityQuotaFixture))
+	windows, resets := parseAntigravityQuota([]byte(antigravityQuotaFixture), testNow)
 	if len(windows) != 4 {
 		t.Fatalf("windows %+v", windows)
 	}
@@ -120,9 +120,23 @@ func TestParseAntigravityQuota(t *testing.T) {
 		t.Fatalf("resets %+v", resets)
 	}
 	// The same summary nested under quotaSummary parses identically.
-	nested, _ := parseAntigravityQuota([]byte(`{"quotaSummary":` + antigravityQuotaFixture + `}`))
+	nested, _ := parseAntigravityQuota([]byte(`{"quotaSummary":`+antigravityQuotaFixture+`}`), testNow)
 	if len(nested) != 4 {
 		t.Fatalf("nested windows %+v", nested)
+	}
+
+	// An account nobody has used reports every window as resetting a whole
+	// window from the moment of the read. That is a clock that has not
+	// started, not a deadline. A window with the same reset time and some use
+	// has started, and so has an unused one that resets sooner.
+	read := time.Date(2026, 12, 11, 10, 32, 52, 0, time.UTC)
+	fresh, _ := parseAntigravityQuota([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[
+	 {"bucketId":"gemini-weekly","window":"weekly","resetTime":"2026-12-18T10:32:53Z","remainingFraction":1},
+	 {"bucketId":"gemini-5h","window":"5h","resetTime":"2026-12-11T15:32:53Z","remainingFraction":1},
+	 {"bucketId":"used-weekly","window":"weekly","resetTime":"2026-12-18T10:32:53Z","remainingFraction":0.99},
+	 {"bucketId":"idle-weekly","window":"weekly","resetTime":"2026-12-16T03:15:33Z","remainingFraction":1}]}]}`), read)
+	if len(fresh) != 4 || fresh[0].ResetsAt != nil || fresh[1].ResetsAt != nil || fresh[2].ResetsAt == nil || fresh[3].ResetsAt == nil {
+		t.Fatalf("windows of an unused account %+v", fresh)
 	}
 }
 
@@ -217,9 +231,70 @@ func TestOutlookBlockedStaleAndUnstarted(t *testing.T) {
 	if out := outlookFor(stale, "m", false, testNow); out.Known {
 		t.Fatalf("too old %+v", out)
 	}
-	unstarted := snapshot("a", []Window{{ID: "3p-weekly", Kind: KindWeekly, UsedPercent: 0}})
-	if out := outlookFor(unstarted, "m", false, testNow); !out.Known || !out.Deadline.IsZero() || out.Basis != coreauth.ResetBasisNoDeadline {
+	// A long limit whose clock has not started is where a new session goes to
+	// start it...
+	unstarted := snapshot("a", []Window{{ID: "5h", Kind: KindSession}, {ID: "3p-weekly", Kind: KindWeekly}})
+	if out := outlookFor(unstarted, "m", false, testNow); !out.Known || out.Blocked || out.Basis != coreauth.ResetBasisUnstarted || out.BasisID != "3p-weekly" {
 		t.Fatalf("unstarted %+v", out)
+	}
+	// ...once. With a session on its way there the account has no deadline yet.
+	unstarted.Windows[1].Starting = true
+	if out := outlookFor(unstarted, "m", false, testNow); !out.Known || !out.Deadline.IsZero() || out.Basis != coreauth.ResetBasisNoDeadline {
+		t.Fatalf("starting %+v", out)
+	}
+	// A session window that has not started is the resting state of every account.
+	if out := outlookFor(snapshot("a", []Window{{ID: "5h", Kind: KindSession}, weekly(40, "2026-12-14T07:00:00Z")}), "m", false, testNow); out.Basis != coreauth.ResetBasisWindowReset {
+		t.Fatalf("unstarted session window %+v", out)
+	}
+	// And a limit of the same account that is nearly used up still comes first.
+	if out := outlookFor(snapshot("a", []Window{session(96, "2026-12-10T17:00:00Z"), {ID: "3p-weekly", Kind: KindWeekly}}), "m", false, testNow); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
+		t.Fatalf("unstarted but near a limit %+v", out)
+	}
+}
+
+func TestOneSessionStartsAnIdleClock(t *testing.T) {
+	tracker := NewTracker()
+	clock := testNow
+	tracker.now = func() time.Time { return clock }
+	fresh := &coreauth.Auth{ID: "fresh", Provider: "claude"}
+	tracker.Put(snapshot("fresh", []Window{{ID: "seven_day", Kind: KindWeekly, Label: "Weekly limit"}}))
+	tracker.Put(snapshot("busy", []Window{weekly(40, "2026-12-14T07:00:00Z")}))
+	basis := func() string { return tracker.ResetOutlook(fresh, "m", clock).Basis }
+	first := func() RankedAccount { return tracker.CachedReport("", clock).Routing[0].Order[0] }
+
+	// The account nobody has used goes first, ahead of the one with a deadline.
+	if got := basis(); got != coreauth.ResetBasisUnstarted {
+		t.Fatalf("idle clock: basis %q", got)
+	}
+	if got := first(); got.AuthIndex != "idx-fresh" || got.Basis != coreauth.ResetBasisUnstarted {
+		t.Fatalf("report order starts with %+v", got)
+	}
+
+	// One session is sent. Until the provider shows the clock the account is
+	// ranked like any other with nothing at stake.
+	tracker.NoteClockStart(fresh, "seven_day", clock)
+	clock = clock.Add(time.Minute)
+	if got := basis(); got != coreauth.ResetBasisNoDeadline {
+		t.Fatalf("after a session was sent: basis %q", got)
+	}
+	if got := first(); got.AuthIndex != "idx-busy" {
+		t.Fatalf("report order after a session was sent starts with %+v", got)
+	}
+
+	// If the clock has still not started well after, that session did not
+	// count and another one is sent.
+	clock = clock.Add(clockStartGrace)
+	if got := basis(); got != coreauth.ResetBasisUnstarted {
+		t.Fatalf("clock still idle after the grace: basis %q", got)
+	}
+
+	// Once the provider reports the clock the account has a deadline like the rest.
+	tracker.NoteClockStart(fresh, "seven_day", clock)
+	started := snapshot("fresh", []Window{weekly(1, "2026-12-17T14:00:00Z")})
+	started.CheckedAt = clock
+	tracker.Put(started)
+	if got := basis(); got != coreauth.ResetBasisWindowReset {
+		t.Fatalf("clock running: basis %q", got)
 	}
 }
 

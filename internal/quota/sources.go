@@ -373,7 +373,7 @@ func (s AntigravitySource) Fetch(ctx context.Context, client Client, auth *corea
 			continue
 		}
 		answered = true
-		gotWindows, gotResets := parseAntigravityQuota(data)
+		gotWindows, gotResets := parseAntigravityQuota(data, time.Now())
 		hasGemini := false
 		for _, w := range gotWindows {
 			if _, dup := seen[w.ID]; !dup {
@@ -402,7 +402,24 @@ func (s AntigravitySource) Fetch(ctx context.Context, client Client, auth *corea
 	return nil, nil, "", firstErr
 }
 
-func parseAntigravityQuota(data []byte) ([]Window, []BankedReset) {
+// unstartedSlack is how far a reported reset time may be from "now plus the
+// whole window" and still mean the window has not started.
+const unstartedSlack = 5 * time.Minute
+
+// antigravityWindowLength is how long a bucket's window runs once started.
+func antigravityWindowLength(window string) time.Duration {
+	switch strings.ToLower(strings.TrimSpace(window)) {
+	case "weekly":
+		return 7 * 24 * time.Hour
+	case "5h":
+		return 5 * time.Hour
+	}
+	return 0
+}
+
+// parseAntigravityQuota reads the limit windows and banked resets from a
+// quota summary read at now.
+func parseAntigravityQuota(data []byte, now time.Time) ([]Window, []BankedReset) {
 	root := ojson.NewDoc(data).Get("@this")
 	if nested := root.Get("quotaSummary"); nested.IsObject() {
 		root = nested
@@ -422,6 +439,14 @@ func parseAntigravityQuota(data []byte) ([]Window, []BankedReset) {
 			w.Label = strings.TrimSpace(groupName + ": " + bucket.Get("window").String())
 			if remaining := bucket.Get("remainingFraction"); remaining.Exists() {
 				w.UsedPercent = clampPercent((1 - remaining.Float()) * 100)
+			}
+			// A window nobody has used yet is reported with a reset time of
+			// "now plus the whole window", which moves with every read. That
+			// is no deadline: its clock starts at first use.
+			if length := antigravityWindowLength(bucket.Get("window").String()); w.ResetsAt != nil && w.UsedPercent <= 0 && length > 0 {
+				if off := w.ResetsAt.Sub(now.Add(length)); off > -unstartedSlack && off < unstartedSlack {
+					w.ResetsAt = nil
+				}
 			}
 			// Third-party models share one group; everything else is Gemini's.
 			if strings.HasPrefix(id, "3p") {
