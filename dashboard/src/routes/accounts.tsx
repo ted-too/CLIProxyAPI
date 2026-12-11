@@ -32,7 +32,7 @@ import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
 import { BrandIcon, Empty, Pill, SmallButton, Tip } from "@/components/ui";
 import { api } from "@/lib/api";
-import { ago, compact, maskLabel, parseTime, providerName } from "@/lib/format";
+import { compact, maskLabel, providerName } from "@/lib/format";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import type { Credential, QuotaAccount } from "@/lib/types";
@@ -103,7 +103,6 @@ function AccountsPage() {
   const providers = [...new Set(files.map((file) => file.provider ?? "unknown"))].toSorted();
 
   const rowFor = (credential: Credential): LimitsRow => {
-    const created = parseTime(credential.created_at);
     const reading = readings.get(credential.auth_index);
     const resting = (credential.cooldowns ?? []).length > 0 || credential.quota_blocked === true;
     const requests = (credential.success ?? 0) + (credential.failed ?? 0);
@@ -122,8 +121,6 @@ function AccountsPage() {
           </div>
           <p className="mt-1 truncate text-xs text-ink-subtle">
             {reading && `${reading.size ?? 1}× · `}
-            {created !== null &&
-              `added ${ago(created, now) === "now" ? "just now" : `${ago(created, now)} ago`} · `}
             {requests.toLocaleString()} req
             {(credential.failed ?? 0) > 0 && ` · ${credential.failed} failed`}
           </p>
