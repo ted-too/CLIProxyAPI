@@ -53,12 +53,16 @@ export function compact(value: number): string {
   return `${(value / 1_000_000_000).toFixed(1)}B`;
 }
 
-/** Hides most of an address: "te•••@2labs.io". Other labels are returned as they are. */
+/**
+ * Hides most of an address, domain included: "ted@2labs.io" becomes "te•••@2•••".
+ * The first letters stay so accounts can still be told apart. Other labels
+ * are returned as they are.
+ */
 export function maskLabel(label: string, show: boolean): string {
   if (show) return label;
   const at = label.indexOf("@");
   if (at <= 0) return label;
-  return `${label.slice(0, Math.min(2, at))}•••${label.slice(at)}`;
+  return `${label.slice(0, Math.min(2, at))}•••@${label.slice(at + 1, at + 2)}•••`;
 }
 
 export function parseTime(value: string | undefined | null): number | null {
