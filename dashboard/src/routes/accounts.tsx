@@ -7,17 +7,31 @@ import {
   LogIn,
   Moon,
   Pause,
+  Play,
   Plus,
+  Scale,
   ShieldAlert,
+  Trash2,
+  type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useState, type CSSProperties, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+
+import { Segmented } from "@/components/analytics-dashboard/ui";
 
 import { LimitsTable, type LimitsRow } from "@/components/limits";
 import { Modal } from "@/components/modal";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { BrandIcon, Empty, Pill, SmallButton } from "@/components/ui";
+import { BrandIcon, Empty, Pill, SmallButton, Tip } from "@/components/ui";
 import { api } from "@/lib/api";
 import { ago, compact, maskLabel, parseTime, providerName } from "@/lib/format";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
@@ -48,8 +62,8 @@ function AccountsPage() {
   const credentials = useQuery(credentialsQuery);
   const quota = useQuery(quotaQuery);
   const [managing, setManaging] = useState<string | null>(null);
-  const [signingIn, setSigningIn] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  /** A sign-in in progress: the accounts there before it, and the one being signed in again, if any. */
+  const [signIn, setSignIn] = useState<{ before: string[]; renewing?: Credential } | null>(null);
   const { focus } = Route.useSearch();
   const reload = useCallback(
     () => client.invalidateQueries({ queryKey: credentialsQuery.queryKey }),
@@ -108,6 +122,7 @@ function AccountsPage() {
             <State credential={credential} resting={resting} reading={reading} />
           </div>
           <p className="mt-1 truncate text-xs text-ink-subtle">
+            {reading && `${reading.size ?? 1}× · `}
             {created !== null &&
               `added ${ago(created, now) === "now" ? "just now" : `${ago(created, now)} ago`} · `}
             {requests.toLocaleString()} req
@@ -118,12 +133,13 @@ function AccountsPage() {
       trail: (
         <>
           {reading?.action?.url && <SmallButton href={reading.action.url}>Open Google</SmallButton>}
-          <span className="w-9 text-right text-xs tabular-nums text-ink-subtle">
-            {reading ? `${reading.size ?? 1}×` : ""}
-          </span>
           <SmallButton
             aria-label={`Manage ${label}`}
-            onClick={() => setManaging(credential.auth_index)}
+            onClick={() => {
+              // An error from the last account is not this one's.
+              for (const action of [setDisabled, clearCooldown, setSize, remove]) action.reset();
+              setManaging(credential.auth_index);
+            }}
           >
             Manage
           </SmallButton>
@@ -143,7 +159,11 @@ function AccountsPage() {
               : "Accounts signed in to the hub"
           }
           actions={
-            <button type="button" className="btn btn-primary press" onClick={() => setAdding(true)}>
+            <button
+              type="button"
+              className="btn btn-primary press"
+              onClick={() => setSignIn({ before: files.map((file) => file.name) })}
+            >
               <span className="inline-flex items-center gap-1.5">
                 <Plus aria-hidden size={14} />
                 Add account
@@ -161,9 +181,7 @@ function AccountsPage() {
           </p>
         )}
         {credentials.data && files.length === 0 && (
-          <Empty title="No accounts yet">
-            Add one below to start routing requests through the hub.
-          </Empty>
+          <Empty title="No accounts yet">Add one to start routing requests through the hub.</Empty>
         )}
 
         {providers.map((provider, index) => {
@@ -202,13 +220,24 @@ function AccountsPage() {
           );
         })}
         <AddAccount
-          key={signingIn ?? "new"}
-          open={adding || signingIn !== null}
-          preset={signingIn}
-          onClose={() => {
-            setAdding(false);
-            setSigningIn(null);
-          }}
+          key={signIn?.renewing?.auth_index ?? "new"}
+          open={signIn !== null}
+          {...(signIn?.renewing
+            ? {
+                renewing: {
+                  provider: signIn.renewing.provider ?? "",
+                  label: maskLabel(labelOf(signIn.renewing), showEmails),
+                },
+              }
+            : {})}
+          added={
+            signIn
+              ? files
+                  .filter((file) => !signIn.before.includes(file.name))
+                  .map((file) => maskLabel(labelOf(file), showEmails))
+              : []
+          }
+          onClose={() => setSignIn(null)}
           onAdded={reload}
         />
         {managed && (
@@ -232,7 +261,7 @@ function AccountsPage() {
             onSize={(size) => setSize.mutate({ authIndex: managed.auth_index, size })}
             onSignIn={() => {
               setManaging(null);
-              setSigningIn(managed.provider ?? null);
+              setSignIn({ before: files.map((file) => file.name), renewing: managed });
             }}
             onRemove={() => remove.mutate(managed.name)}
           />
@@ -243,32 +272,45 @@ function AccountsPage() {
   );
 }
 
+const PLAN_SIZES = [1, 5, 10, 20];
+
 /**
- * The plan size an account's measured tokens per percent suggest, taking the
- * best-measured other account of its provider as the yardstick. Empty when
- * either side has too little data.
+ * The plan size an account's measured tokens per percent point to, with the
+ * best-measured other account of its provider as the yardstick. It is rough:
+ * what the accounts were used for differs, and use outside the hub counts
+ * against an account. So it is one of the sizes plans come in, and it is
+ * given only when it is well away from the size that is set.
  */
-function suggestedSize(authIndex: string, accounts: QuotaAccount[]): string {
+function suggestedSize(
+  authIndex: string,
+  accounts: QuotaAccount[],
+): { size: number; against: string } | null {
   const self = accounts.find((account) => account.auth_index === authIndex);
-  if (!self?.measured) return "";
+  if (!self?.measured) return null;
   const yardstick = accounts
     .filter(
       (account) =>
-        account.provider === self.provider && account.auth_index !== authIndex && account.measured,
+        account.provider === self.provider &&
+        account.auth_index !== authIndex &&
+        account.measured &&
+        account.size_set,
     )
     .toSorted((a, b) => (b.measured?.percent ?? 0) - (a.measured?.percent ?? 0))[0];
-  if (!yardstick?.measured) return "";
-  const size =
+  if (!yardstick?.measured) return null;
+  const raw =
     (self.measured.tokens_per_percent / yardstick.measured.tokens_per_percent) *
     (yardstick.size ?? 1);
-  return size >= 10 ? size.toFixed(0) : size.toFixed(1);
+  const size = PLAN_SIZES.toSorted(
+    (a, b) => Math.abs(Math.log(a / raw)) - Math.abs(Math.log(b / raw)),
+  )[0];
+  const set = self.size ?? 1;
+  if (size === undefined || Math.max(size / set, set / size) < 1.5) return null;
+  return { size, against: yardstick.label };
 }
 
-const PLAN_SIZES = [1, 5, 10, 20];
-
 type ManageAccountProps = {
-  /** The plan size the measurements suggest, relative to a sibling account; empty when unknown. */
-  suggested: string;
+  /** The plan size the measurements point to, when it disagrees with the one set. */
+  suggested: { size: number; against: string } | null;
   credential: Credential;
   label: string;
   reading: QuotaAccount | undefined;
@@ -281,6 +323,43 @@ type ManageAccountProps = {
   onSignIn: () => void;
   onRemove: () => void;
 };
+
+/** One line of the account dialog: an icon, a word or two, and the control. The detail is in the tip. */
+function ManageRow({
+  Icon,
+  title,
+  note,
+  tip,
+  danger,
+  children,
+}: {
+  Icon: LucideIcon;
+  title: string;
+  note?: string;
+  tip: string;
+  danger?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex h-[60px] items-center justify-between gap-4">
+      <Tip text={tip} className="min-w-0 items-center gap-3 rounded-lg">
+        <span
+          className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${
+            danger ? "bg-critical/15 text-critical" : "bg-fill text-ink-muted"
+          }`}
+        >
+          <Icon aria-hidden size={15} />
+        </span>
+        {/* Not the "block" class: the dashboard's stylesheet gives that one a top margin. */}
+        <span className="flex min-w-0 flex-col">
+          <span className="text-[13px] font-medium text-ink">{title}</span>
+          {note && <span className="truncate text-xs text-ink-subtle">{note}</span>}
+        </span>
+      </Tip>
+      <span className="flex shrink-0 items-center justify-end gap-2">{children}</span>
+    </div>
+  );
+}
 
 /** Everything you can do to one account: size it, pause it, sign it in again, remove it. */
 function ManageAccount({
@@ -303,7 +382,15 @@ function ManageAccount({
   const sizes = PLAN_SIZES.includes(size)
     ? PLAN_SIZES
     : [...PLAN_SIZES, size].toSorted((a, b) => a - b);
-  const line = "flex items-center justify-between gap-4 py-3";
+  const measured = reading?.measured;
+  const sizeNote = suggested
+    ? `Looks like ${suggested.size}×`
+    : reading && !reading.size_set
+      ? "Not set"
+      : measured
+        ? `≈ ${compact(measured.tokens_per_percent)} tokens per 1%`
+        : undefined;
+  const wide = "min-w-[84px] justify-center";
   return (
     <Modal
       open
@@ -311,97 +398,91 @@ function ManageAccount({
       title={label}
       description={providerName(credential.provider ?? "unknown")}
     >
-      <div className="divide-y divide-line">
-        <div className={line}>
-          <div className="min-w-0">
-            <div className="text-[13px] font-medium text-ink">Plan size</div>
-            <div className="text-xs text-ink-subtle">
-              {reading?.measured
-                ? `Measured: about ${compact(reading.measured.tokens_per_percent)} tokens per 1%, over ${reading.measured.percent}% of use${
-                    suggested ? `. That suggests about ${suggested}×.` : "."
-                  }`
-                : "How much a percent of this account counts for. Not enough use yet to measure it."}
-            </div>
-          </div>
-          <div role="radiogroup" aria-label="Plan size" className="flex gap-1">
-            {sizes.map((option) => (
-              <button
-                key={option}
-                type="button"
-                role="radio"
-                aria-checked={option === size}
-                disabled={busy || !reading}
-                onClick={() => onSize(option)}
-                className={`press h-8 min-w-10 rounded-lg border px-2 text-[13px] font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-line-strong disabled:opacity-50 ${
-                  option === size
-                    ? "border-line-strong bg-fill-strong text-ink"
-                    : "border-transparent text-ink-muted hover:bg-fill"
-                }`}
-              >
-                {option}×
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className={line}>
-          <div className="min-w-0">
-            <div className="text-[13px] font-medium text-ink">
-              {credential.disabled ? "Paused" : "Taking conversations"}
-            </div>
-            <div className="text-xs text-ink-subtle">
-              {credential.disabled
-                ? "It takes nothing new until you resume it."
-                : "Pausing moves its running conversations to another account."}
-            </div>
-          </div>
-          <SmallButton disabled={busy} onClick={() => onPause(!credential.disabled)}>
+      <div className="divide-y divide-line border-y border-line">
+        <ManageRow
+          Icon={Scale}
+          title="Plan size"
+          {...(sizeNote ? { note: sizeNote } : {})}
+          tip={
+            "How many times one percent of this account counts: 5 for a 5x plan. Accounts are added up with it, and an account with too little use of its own borrows a sized sibling's pace for its reserve." +
+            (suggested
+              ? ` About ${compact(measured?.tokens_per_percent ?? 0)} tokens moved it 1%; against ${suggested.against} that is nearer ${suggested.size}×, if both did similar work.`
+              : measured
+                ? ` Measured over ${measured.percent}% of use.`
+                : "")
+          }
+        >
+          <Segmented
+            label="Plan size"
+            value={String(size)}
+            onChange={(value) => !busy && reading && onSize(Number(value))}
+            options={sizes.map((option) => ({ id: String(option), label: `${option}×` }))}
+          />
+        </ManageRow>
+        <ManageRow
+          Icon={credential.disabled ? Pause : Play}
+          title={credential.disabled ? "Paused" : "Active"}
+          tip={
+            credential.disabled
+              ? "It takes nothing new until you resume it."
+              : "Pausing stops new conversations here and moves the running ones to another account."
+          }
+        >
+          <SmallButton
+            className={wide}
+            disabled={busy}
+            onClick={() => onPause(!credential.disabled)}
+          >
             {credential.disabled ? "Resume" : "Pause"}
           </SmallButton>
-        </div>
+        </ManageRow>
         {resting && (
-          <div className={line}>
-            <div className="min-w-0">
-              <div className="text-[13px] font-medium text-ink">Resting</div>
-              <div className="text-xs text-ink-subtle">
-                {credential.status_message || "Waiting out a limit the provider reported."}
-              </div>
-            </div>
-            <SmallButton disabled={busy} onClick={onRetry}>
-              Retry now
+          <ManageRow
+            Icon={Moon}
+            title="Resting"
+            tip={`${credential.status_message || "Waiting out a limit the provider reported."} Retry skips the wait.`}
+          >
+            <SmallButton className={wide} disabled={busy} onClick={onRetry}>
+              Retry
             </SmallButton>
-          </div>
+          </ManageRow>
         )}
-        <div className={line}>
-          <div className="min-w-0">
-            <div className="text-[13px] font-medium text-ink">Sign in again</div>
-            <div className="text-xs text-ink-subtle">
-              Renews this account's access if the provider has dropped it.
-            </div>
-          </div>
-          <SmallButton disabled={busy} onClick={onSignIn}>
+        <ManageRow
+          Icon={LogIn}
+          title="Access"
+          tip="Signs this account in again, for when the provider has dropped its access."
+        >
+          <SmallButton className={wide} disabled={busy} onClick={onSignIn}>
             Sign in
           </SmallButton>
-        </div>
-        <div className={line}>
-          <div className="min-w-0">
-            <div className="text-[13px] font-medium text-ink">Remove</div>
-            <div className="text-xs text-ink-subtle">
-              {removing
-                ? "It stops being used at once. You can add it back by signing in."
-                : "Takes this account out of the hub."}
-            </div>
-          </div>
+        </ManageRow>
+        <ManageRow
+          Icon={Trash2}
+          title={removing ? "Remove it?" : "Remove"}
+          danger={removing}
+          {...(removing ? { note: "Sign in to add it back" } : {})}
+          tip="Deletes the hub's sign-in for this account. Its conversations move to other accounts and send their prompts again. To stop using it for a while, pause it."
+        >
           {removing ? (
-            <span className="flex gap-2">
-              <SmallButton onClick={() => setRemoving(false)}>Keep</SmallButton>
-              <SmallButton className="text-critical!" disabled={busy} onClick={onRemove}>
+            // Keep sits where "Remove…" was, so a double click does not remove.
+            <>
+              <SmallButton
+                className="border-transparent! bg-critical! text-white!"
+                disabled={busy}
+                onClick={onRemove}
+              >
                 Remove
               </SmallButton>
-            </span>
+              <SmallButton className={wide} onClick={() => setRemoving(false)}>
+                Keep
+              </SmallButton>
+            </>
           ) : (
-            <SmallButton onClick={() => setRemoving(true)}>Remove…</SmallButton>
+            <SmallButton className={wide} onClick={() => setRemoving(true)}>
+              Remove…
+            </SmallButton>
           )}
-        </div>
+        </ManageRow>
       </div>
       {error && (
         <p role="alert" className="mt-3 text-[13px] text-critical">
@@ -486,17 +567,20 @@ function State({
 /** Signs a new account in: pick the provider, approve access on its page, paste back the address it lands on. */
 function AddAccount({
   open,
-  preset,
+  renewing,
+  added,
   onClose,
   onAdded,
 }: {
   open: boolean;
-  /** A provider to go straight to, when signing an existing account in again. */
-  preset?: string | null;
+  /** The account being signed in again, when it is not a new one. */
+  renewing?: { provider: string; label: string };
+  /** Accounts that were not there when the sign-in began. */
+  added: string[];
   onClose: () => void;
   onAdded: () => void;
 }) {
-  const [provider, setProvider] = useState<string | null>(preset ?? null);
+  const [provider, setProvider] = useState<string | null>(renewing?.provider ?? null);
   // Asking again gets a fresh sign-in page.
   const [attempt, setAttempt] = useState(0);
   const [redirect, setRedirect] = useState("");
@@ -550,17 +634,27 @@ function AddAccount({
     (status.data?.status === "error" ? status.data.error : undefined);
 
   if (signedIn) {
+    // Signing in again as someone else adds an account and leaves the old one as it was.
+    const other = renewing && added.length > 0 ? added.join(", ") : "";
     return (
       <Modal
         open={open}
         onClose={close}
-        title="Account added"
-        description="It joins the rotation on the next request."
+        title={other ? "A different account signed in" : renewing ? "Signed in" : "Account added"}
+        description={
+          other
+            ? `${other} was added. ${renewing?.label} still has its old sign-in: try again in a browser signed in to it.`
+            : renewing
+              ? `${renewing.label} has fresh access.`
+              : "It joins the rotation on the next request."
+        }
       >
         <div className="flex justify-end gap-2">
-          <button type="button" className="btn press" onClick={reset}>
-            Add another
-          </button>
+          {!renewing && (
+            <button type="button" className="btn press" onClick={reset}>
+              Add another
+            </button>
+          )}
           <button type="button" className="btn btn-primary press" onClick={close}>
             Done
           </button>
@@ -598,8 +692,12 @@ function AddAccount({
     <Modal
       open={open}
       onClose={close}
-      title={`Sign in to ${providerName(provider)}`}
-      description="Two steps. The hub never sees your password."
+      title={renewing ? `Sign in as ${renewing.label}` : `Sign in to ${providerName(provider)}`}
+      description={
+        renewing
+          ? "Use a browser signed in to this account. The hub never sees your password."
+          : "Two steps. The hub never sees your password."
+      }
     >
       <form onSubmit={submit} className="flex flex-col gap-4">
         <div className="flex items-center gap-3 rounded-xl bg-fill p-3">
@@ -656,8 +754,8 @@ function AddAccount({
           </p>
         )}
         <div className="flex justify-between gap-2">
-          <button type="button" className="btn press" onClick={reset}>
-            Back
+          <button type="button" className="btn press" onClick={renewing ? close : reset}>
+            {renewing ? "Cancel" : "Back"}
           </button>
           <button
             type="submit"

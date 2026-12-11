@@ -33,7 +33,7 @@ export function Modal({ open, onClose, title, description, children }: ModalProp
       onClose={onClose}
       // A click on the backdrop lands on the dialog element itself.
       onClick={(event) => event.target === dialog.current && onClose()}
-      className="m-auto w-[min(92vw,460px)] rounded-2xl border border-line bg-panel p-0 text-ink shadow-2xl backdrop:bg-black/55 backdrop:backdrop-blur-[2px]"
+      className="mx-auto mb-auto mt-[14vh] w-[min(92vw,460px)] rounded-2xl border border-line bg-panel p-0 text-ink shadow-2xl backdrop:bg-black/55 backdrop:backdrop-blur-[2px]"
     >
       <div className="p-6">
         <div className="flex items-start justify-between gap-4">

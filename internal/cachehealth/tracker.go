@@ -277,11 +277,11 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	day.Totals.add(one)
 	// Per-model totals ride in the same day record, under a key no credential
 	// can have, so they are stored and expire with it.
-	if model := strings.TrimSpace(record.Model); model != "" {
-		byModel := t.dayLocked(date, modelKey(record.Provider, model))
-		byModel.Provider = record.Provider
-		byModel.Totals.add(one)
-	}
+	// A request with no model named is tallied under an empty name, so the
+	// models add up to the total.
+	byModel := t.dayLocked(date, modelKey(record.Provider, strings.TrimSpace(record.Model)))
+	byModel.Provider = record.Provider
+	byModel.Totals.add(one)
 	t.dirtyDays[date] = true
 	minute := at.Unix() / 60
 	slot := &acct.buckets[minute%hourBuckets]

@@ -91,6 +91,9 @@ type Snapshot struct {
 	// Size is the owner-set plan size, for adding accounts up in one unit: 5 for
 	// a "5x" plan, 1 when unset.
 	Size float64 `json:"size"`
+	// SizeSet is whether the owner set Size. Routing only uses sizes that
+	// were set, so a front end can tell "1" from "nobody said".
+	SizeSet bool `json:"size_set"`
 	// Measured is how many tokens one percent of the weekly limit has taken,
 	// once enough has been observed. It checks Size against what happened.
 	Measured *Measured `json:"measured,omitempty"`

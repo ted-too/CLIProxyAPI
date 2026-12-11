@@ -11,10 +11,17 @@ import (
 // owner set: an account twice the size takes twice the tokens per percent.
 //
 // Tokens are counted as they pass through the proxy and credited each time
-// the weekly reading rises. Use of the account outside the proxy moves the
-// limit without tokens being seen, which makes the account look smaller, so
-// the figure is an estimate and a lower bound.
+// the weekly reading rises. It is a rough estimate. Use of the account
+// outside the proxy moves the limit without tokens being seen, which makes
+// the account look smaller. Every model's tokens count the same, though
+// providers charge models differently against a limit, so two accounts that
+// carried different work can differ either way. Setting a new plan size
+// starts the measure again.
 const (
+	// sameWeekMinutes is how far a weekly reset time may move between two
+	// readings and still be the same week: full reads and response headers
+	// report it at different precisions.
+	sameWeekMinutes = 60
 	// cacheReadWeight is what a token read from cache counts for against a
 	// full-rate token. Providers bill cache reads at about a tenth.
 	cacheReadWeight = 0.1
@@ -102,7 +109,7 @@ func (t *Tracker) creditLocked(snapshot Snapshot) {
 		resetAt = w.ResetsAt.Unix() / 60
 	}
 	switch {
-	case !m.Seen || resetAt != m.ResetAt || w.UsedPercent < m.LastUsed-1:
+	case !m.Seen || !sameWeek(resetAt, m.ResetAt) || w.UsedPercent < m.LastUsed-1:
 		// The first reading, a new week, or a refill: start from here. Tokens
 		// seen across the boundary cannot be assigned to either side.
 		m.Pending = 0
@@ -113,8 +120,21 @@ func (t *Tracker) creditLocked(snapshot Snapshot) {
 		m.Tokens += m.Pending
 		m.Percent += w.UsedPercent - m.LastUsed
 		m.Pending = 0
-		m.LastUsed = w.UsedPercent
+		m.LastUsed, m.ResetAt = w.UsedPercent, resetAt
 	}
+}
+
+// sameWeek reports whether two reset times, in minutes, are one reset told
+// twice. An unknown time on either side settles nothing, so it is the same.
+func sameWeek(a, b int64) bool {
+	if a == 0 || b == 0 {
+		return true
+	}
+	diff := a - b
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= sameWeekMinutes
 }
 
 // measuredLocked returns the estimate once enough has been observed.

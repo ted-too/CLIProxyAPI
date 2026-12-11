@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Check, Copy, Eye, EyeOff, RefreshCw } from "lucide-react";
-import { useId, useState, type CSSProperties, type ReactNode } from "react";
+import { Check, Copy, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
+import { useId, useState, type CSSProperties } from "react";
 
 import { Modal } from "@/components/modal";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { Empty } from "@/components/ui";
+import { BrandIcon, Empty, Pill, Tip } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useHubInfo } from "@/lib/hub-info";
 import { quotaQuery } from "@/lib/queries";
@@ -47,24 +47,24 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
-/** One thing to paste into a client, with a button that copies the real value. */
-function Snippet({ label, shown, value }: { label: string; shown: string; value: string }) {
+/** One setting to paste into a client: its name, its value, and a button that copies the real value. */
+function Setting({ name, shown, value }: { name: string; shown: string; value: string }) {
   return (
     <div>
-      <div className="mb-1.5 text-xs text-ink-subtle">{label}</div>
-      <div className="flex items-center gap-2 rounded-lg bg-fill px-3 py-2">
+      <div className="mb-1 font-mono text-[11px] text-ink-subtle">{name}</div>
+      <div className="flex h-9 items-center gap-1 rounded-lg bg-fill pl-3 pr-1">
         <code className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{shown}</code>
-        <CopyButton text={value} label={`Copy ${label}`} />
+        <CopyButton text={value} label={`Copy ${name}`} />
       </div>
     </div>
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+function Fact({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-6 py-2.5 text-[13px]">
-      <dt className="text-ink-muted">{label}</dt>
-      <dd className="min-w-0 truncate text-right font-medium text-ink">{children}</dd>
+    <div className="min-w-0">
+      <dt className="text-xs text-ink-subtle">{label}</dt>
+      <dd className="mt-1 truncate text-sm font-medium text-ink">{value}</dd>
     </div>
   );
 }
@@ -76,24 +76,33 @@ function SettingsPage() {
   const keys = useQuery({ queryKey: ["access-keys"], queryFn: api.accessKeys });
   const quota = useQuery(quotaQuery);
   const [revealed, setRevealed] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const rotate = useMutation({
-    mutationFn: (key: string) => api.setAccessKeys([key]),
-    onSuccess: () => {
-      setConfirming(false);
-      setRevealed(true);
-      void client.invalidateQueries({ queryKey: ["access-keys"] });
-    },
+  const [retiring, setRetiring] = useState<string | null>(null);
+  /** Keys added on this visit, so the new one stands out from the one to retire. */
+  const [fresh, setFresh] = useState<string[]>([]);
+  const save = useMutation({
+    mutationFn: (next: string[]) => api.setAccessKeys(next),
+    onSuccess: () => setRetiring(null),
+    // The hub may have changed even when it reports a failure.
+    onSettled: () => client.invalidateQueries({ queryKey: ["access-keys"] }),
   });
 
-  const key = keys.data?.[0] ?? "";
-  const shownKey = revealed ? key : mask(key);
+  const list = keys.data ?? [];
+  // Clients are set up with the newest key: the one that outlives a rotation.
+  const key = list.at(-1) ?? "";
+  const show = (value: string) => (revealed ? value : mask(value));
   const origin = window.location.origin;
+  const facts = [
+    { label: "Version", value: hub.version },
+    { label: "Commit", value: hub.commit },
+    { label: "Built", value: hub.built ? new Date(hub.built).toLocaleDateString() : "" },
+    { label: "Routing", value: quota.data?.strategy ?? "" },
+    { label: "Address", value: origin.replace(/^https?:\/\//, "") },
+  ].filter((fact) => fact.value);
 
   return (
     <Shell title="Settings">
       <div className="page-content">
-        <PageHeader title="Settings" sub="The key clients use, and what to paste into them" />
+        <PageHeader title="Settings" sub="Keys and client setup" />
 
         {keys.isError && !keys.data && (
           <Empty title="The hub could not be reached">{keys.error.message}</Empty>
@@ -107,97 +116,177 @@ function SettingsPage() {
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 id={`${id}-key`} className="text-[15px] font-semibold text-ink">
-                Access key
+                Access {list.length === 1 ? "key" : "keys"}
               </h2>
-              <button type="button" className="btn press" onClick={() => setConfirming(true)}>
-                <span className="inline-flex items-center gap-1.5">
-                  <RefreshCw aria-hidden size={14} />
-                  Rotate
-                </span>
-              </button>
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  className="icon-btn press"
+                  aria-label={revealed ? "Hide keys" : "Show keys"}
+                  aria-pressed={revealed}
+                  onClick={() => setRevealed((value) => !value)}
+                >
+                  {revealed ? <EyeOff aria-hidden size={16} /> : <Eye aria-hidden size={16} />}
+                </button>
+                <Tip
+                  text="Adds a key beside the current one, so nothing is cut off. Move your clients to it, then retire the old key."
+                  tabStop={false}
+                >
+                  <button
+                    type="button"
+                    className="btn press"
+                    disabled={save.isPending}
+                    onClick={() => {
+                      const added = newKey();
+                      setFresh((value) => [...value, added]);
+                      save.mutate([...list, added]);
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Plus aria-hidden size={14} />
+                      New key
+                    </span>
+                  </button>
+                </Tip>
+              </span>
             </div>
-            <div className="mt-4 flex items-center gap-2 rounded-lg bg-fill px-3 py-2">
-              <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink">
-                {key ? shownKey : "No key set"}
-              </code>
-              <button
-                type="button"
-                className="icon-btn press shrink-0"
-                aria-label={revealed ? "Hide the key" : "Show the key"}
-                aria-pressed={revealed}
-                onClick={() => setRevealed((value) => !value)}
-              >
-                {revealed ? <EyeOff aria-hidden size={15} /> : <Eye aria-hidden size={15} />}
-              </button>
-              <CopyButton text={key} label="Copy the key" />
-            </div>
-            {keys.data.length > 1 && (
-              <p className="mt-2 text-xs text-ink-subtle">
-                {keys.data.length - 1} more keys are set in the hub's config. Rotating replaces them
-                all.
+            <ul className="mt-4 flex flex-col gap-2">
+              {list.length === 0 && <li className="text-[13px] text-ink-muted">No key set.</li>}
+              {list.map((entry) => (
+                <li
+                  key={entry}
+                  className="flex h-11 items-center gap-2 rounded-lg bg-fill pl-3.5 pr-1.5"
+                >
+                  <code className="min-w-0 truncate font-mono text-[13px] text-ink">
+                    {show(entry)}
+                  </code>
+                  {fresh.includes(entry) && (
+                    <Pill tone="good" tip="Added just now. Clients below are set up with it.">
+                      New
+                    </Pill>
+                  )}
+                  <span className="flex-1" />
+                  <CopyButton text={entry} label="Copy the key" />
+                  <Tip
+                    text={
+                      list.length === 1
+                        ? "The only key. Add a new one before retiring it."
+                        : "Retire: clients still using it stop at once."
+                    }
+                    tabStop={false}
+                  >
+                    <button
+                      type="button"
+                      className="icon-btn press shrink-0"
+                      aria-label="Retire the key"
+                      disabled={list.length === 1}
+                      onClick={() => {
+                        save.reset();
+                        setRetiring(entry);
+                      }}
+                    >
+                      <Trash2 aria-hidden size={15} />
+                    </button>
+                  </Tip>
+                </li>
+              ))}
+            </ul>
+            {save.isError && retiring === null && (
+              <p role="alert" className="mt-3 text-[13px] text-critical">
+                {save.error.message}
               </p>
             )}
+          </section>
+        )}
 
-            <h3 className="mt-6 text-[13px] font-medium text-ink">Connect a client</h3>
-            <div className="mt-3 grid gap-4 lg:grid-cols-2">
-              <Snippet
-                label="Antigravity: CLOUD_CODE_URL"
-                shown={`${origin}/ag/${shownKey}`}
-                value={`${origin}/ag/${key}`}
-              />
-              <Snippet label="Claude Code: ANTHROPIC_BASE_URL" shown={origin} value={origin} />
-              <Snippet label="Claude Code: ANTHROPIC_AUTH_TOKEN" shown={shownKey} value={key} />
-              <Snippet
-                label="OpenAI-compatible base URL"
-                shown={`${origin}/v1`}
-                value={`${origin}/v1`}
-              />
+        {keys.data && key && (
+          <section
+            className="card enter mb-4 p-6!"
+            style={{ "--i": 3 } as CSSProperties}
+            aria-labelledby={`${id}-clients`}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <h2 id={`${id}-clients`} className="text-[15px] font-semibold text-ink">
+                Connect a client
+              </h2>
+              {list.length > 1 && (
+                <span className="font-mono text-xs text-ink-subtle">key {mask(key).slice(-8)}</span>
+              )}
+            </div>
+            <div className="mt-4 grid gap-x-6 gap-y-5 lg:grid-cols-3">
+              <div className="flex flex-col gap-3">
+                <h3 className="flex items-center gap-2 text-[13px] font-medium text-ink">
+                  <BrandIcon provider="claude" size={16} />
+                  Claude Code
+                </h3>
+                <Setting name="ANTHROPIC_BASE_URL" shown={origin} value={origin} />
+                <Setting name="ANTHROPIC_AUTH_TOKEN" shown={show(key)} value={key} />
+              </div>
+              <div className="flex flex-col gap-3">
+                <h3 className="flex items-center gap-2 text-[13px] font-medium text-ink">
+                  <BrandIcon provider="antigravity" size={16} />
+                  Antigravity
+                </h3>
+                <Setting
+                  name="CLOUD_CODE_URL"
+                  shown={`${origin}/ag/${show(key)}`}
+                  value={`${origin}/ag/${key}`}
+                />
+              </div>
+              <div className="flex flex-col gap-3">
+                <h3 className="flex items-center gap-2 text-[13px] font-medium text-ink">
+                  <BrandIcon provider="codex" size={16} />
+                  OpenAI-compatible
+                </h3>
+                <Setting name="Base URL" shown={`${origin}/v1`} value={`${origin}/v1`} />
+                <Setting name="API key" shown={show(key)} value={key} />
+              </div>
             </div>
           </section>
         )}
 
-        <section
-          className="card enter mb-4 p-6!"
-          style={{ "--i": 3 } as CSSProperties}
-          aria-labelledby={`${id}-hub`}
-        >
-          <h2 id={`${id}-hub`} className="text-[15px] font-semibold text-ink">
-            Hub
-          </h2>
-          <dl className="mt-2 divide-y divide-line">
-            <Row label="Version">{hub.version || "Unknown"}</Row>
-            <Row label="Commit">{hub.commit || "Unknown"}</Row>
-            <Row label="Built">{hub.built ? new Date(hub.built).toLocaleString() : "Unknown"}</Row>
-            <Row label="Routing">{quota.data?.strategy ?? "Unknown"}</Row>
-            <Row label="Address">{origin}</Row>
-          </dl>
-        </section>
+        {facts.length > 0 && (
+          <section
+            className="card enter mb-4 p-6!"
+            style={{ "--i": 4 } as CSSProperties}
+            aria-labelledby={`${id}-hub`}
+          >
+            <h2 id={`${id}-hub`} className="text-[15px] font-semibold text-ink">
+              Hub
+            </h2>
+            <dl className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-x-8 gap-y-4">
+              {facts.map((fact) => (
+                <Fact key={fact.label} label={fact.label} value={fact.value} />
+              ))}
+            </dl>
+          </section>
+        )}
 
         <StatusBar />
       </div>
 
       <Modal
-        open={confirming}
-        onClose={() => setConfirming(false)}
-        title="Rotate the access key?"
-        description="Every client stops working until it has the new key, including anything running through the hub right now."
+        open={retiring !== null}
+        onClose={() => setRetiring(null)}
+        title={`Retire ${retiring ? mask(retiring).slice(-8) : "the key"}?`}
+        description="Clients still using it stop at once, mid-task. This dashboard keeps working."
       >
-        {rotate.isError && (
+        {save.isError && (
           <p role="alert" className="mb-3 text-[13px] text-critical">
-            {rotate.error.message}
+            {save.error.message}
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <button type="button" className="btn press" onClick={() => setConfirming(false)}>
-            Cancel
-          </button>
           <button
             type="button"
-            className="btn btn-primary press"
-            disabled={rotate.isPending}
-            onClick={() => rotate.mutate(newKey())}
+            className="btn press border-transparent! bg-critical! text-white!"
+            disabled={save.isPending}
+            onClick={() => save.mutate(list.filter((entry) => entry !== retiring))}
           >
-            {rotate.isPending ? "Rotating…" : "Rotate key"}
+            {save.isPending ? "Retiring…" : "Retire"}
+          </button>
+          <button type="button" className="btn press" onClick={() => setRetiring(null)}>
+            Keep
           </button>
         </div>
       </Modal>

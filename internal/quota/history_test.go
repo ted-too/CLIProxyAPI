@@ -261,6 +261,11 @@ func TestPlanSizesAreSetByTheOwnerAndSurviveARestart(t *testing.T) {
 	if sizes[big.ID] != 10 || sizes[small.ID] != DefaultSize {
 		t.Fatalf("sizes %+v", sizes)
 	}
+	for _, s := range first.Snapshots() {
+		if s.SizeSet != (s.AuthID == big.ID) {
+			t.Fatalf("%s: size set = %v", s.AuthID, s.SizeSet)
+		}
+	}
 
 	second := NewTracker()
 	second.Bind(creds, nil)
@@ -360,10 +365,49 @@ func TestTokensPerPercentIsMeasuredFromWhatPassesThrough(t *testing.T) {
 		t.Fatalf("measured %+v", got)
 	}
 
+	// The same reset told a few seconds apart, as a full read and a response
+	// header do, is not a new week: the tokens and the rise still count.
+	spend(tokens("a", "claude-opus-5-5", 2_000_000, 0, 0))
+	reading(tracker, "a", testNow.Add(25*time.Minute), weekly(16, "2026-12-14T07:00:59Z"))
+	if got = measured(); got == nil || got.TokensPerPercent != 1_000_000 || got.Percent != 6 {
+		t.Fatalf("after a reset time that moved by seconds %+v", got)
+	}
+
 	// A new week starts the count again without losing what was learned.
 	spend(tokens("a", "claude-opus-5-5", 5_000_000, 0, 0))
 	reading(tracker, "a", testNow.Add(30*time.Minute), weekly(1, "2026-12-21T07:00:00Z"))
 	if got = measured(); got == nil || got.TokensPerPercent != 1_000_000 {
 		t.Fatalf("after a reset %+v", got)
+	}
+}
+
+func TestANewPlanSizeStartsTheMeasureAgain(t *testing.T) {
+	ctx := context.Background()
+	auth := &coreauth.Auth{ID: "a", Provider: "claude"}
+	tracker := NewTracker()
+	tracker.Bind(&fakeCreds{auths: []*coreauth.Auth{auth}}, nil)
+	week := "2026-12-14T07:00:00Z"
+	measured := func() *Measured {
+		tracker.mu.Lock()
+		defer tracker.mu.Unlock()
+		return tracker.measuredLocked("a")
+	}
+	if errSet := tracker.SetSize(ctx, auth.EnsureIndex(), 5); errSet != nil {
+		t.Fatalf("set size: %v", errSet)
+	}
+	reading(tracker, "a", testNow, weekly(10, week))
+	tracker.mu.Lock()
+	tracker.countTokensLocked("a", tokens("a", "claude-opus-5-5", 4_000_000, 0, 0))
+	tracker.mu.Unlock()
+	reading(tracker, "a", testNow.Add(10*time.Minute), weekly(14, week))
+	if measured() == nil {
+		t.Fatal("expected an estimate")
+	}
+	// Setting the same size again changes nothing.
+	if errSet := tracker.SetSize(ctx, auth.EnsureIndex(), 5); errSet != nil || measured() == nil {
+		t.Fatalf("same size: err %v, measured %+v", errSet, measured())
+	}
+	if errSet := tracker.SetSize(ctx, auth.EnsureIndex(), 10); errSet != nil || measured() != nil {
+		t.Fatalf("new size: err %v, measured %+v", errSet, measured())
 	}
 }

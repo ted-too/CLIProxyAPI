@@ -31,6 +31,13 @@ async function request<T>(
     noteUnreachable();
     throw error;
   }
+  // The hub sits behind a proxy that still answers when the hub itself is
+  // gone, with a gateway error and none of the hub's headers.
+  const fromHub = response.headers.has("X-CPA-VERSION") || response.status < 500;
+  if (!fromHub) {
+    noteUnreachable();
+    throw new ApiError(response.status, "The hub is not answering.");
+  }
   noteAnswer(response.headers);
   if (!response.ok) {
     let message = `The hub answered ${response.status}.`;

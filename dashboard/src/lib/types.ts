@@ -32,6 +32,8 @@ export type QuotaAccount = {
   plan?: string;
   /** Plan size the owner set: 5 for a "5x" plan; 1 when unset. */
   size?: number;
+  /** Whether the owner set the size; routing only uses sizes that were set. */
+  size_set?: boolean;
   /** Tokens it has taken to move the weekly limit one percent, once enough was observed. */
   measured?: { tokens_per_percent: number; percent: number };
   checked_at: string;

@@ -118,8 +118,13 @@ export function Tip({
 }) {
   const trigger = useRef<HTMLSpanElement>(null);
   const [box, setBox] = useState<DOMRect | null>(null);
+  // A tip inside a dialog is drawn inside it: a modal dialog sits above the rest of the page.
+  const [into, setInto] = useState<Element | null>(null);
   const id = useId();
-  const show = () => setBox(trigger.current?.getBoundingClientRect() ?? null);
+  const show = () => {
+    setBox(trigger.current?.getBoundingClientRect() ?? null);
+    setInto(trigger.current?.closest("dialog") ?? document.body);
+  };
   const hide = () => setBox(null);
   const below = box !== null && box.top < 90;
   return (
@@ -141,6 +146,7 @@ export function Tip({
         {children}
       </span>
       {box &&
+        into &&
         createPortal(
           <span
             id={id}
@@ -155,7 +161,7 @@ export function Tip({
           >
             {text}
           </span>,
-          document.body,
+          into,
         )}
     </>
   );

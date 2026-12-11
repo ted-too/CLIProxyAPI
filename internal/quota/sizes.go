@@ -10,8 +10,10 @@ import (
 // Plan sizes say how much allowance one account's limits hold relative to
 // another's: a "5x" plan is 5, a "10x" plan is 10, a base plan is 1. They are
 // set by the owner, never read from a provider's plan name, because providers
-// rename plans and their names are not kept up to date. Routing does not use
-// them; they let a pool of accounts be added up in one unit.
+// rename plans and their names are not kept up to date. They let a pool of
+// accounts be added up in one unit, and routing uses them in one place: an
+// account can size its reserve from a sized sibling's pace (see
+// borrowPaceAcrossAccounts).
 const (
 	keySizes = "quota:v1:sizes"
 	// DefaultSize is the size of an account nobody has sized.
@@ -42,6 +44,11 @@ func (t *Tracker) SetSize(ctx context.Context, authIndex string, size float64) e
 		return fmt.Errorf("no credential with that auth index")
 	}
 	t.mu.Lock()
+	if previous, sized := t.sizes[authID]; sized && previous != size {
+		// A different plan takes a different number of tokens per percent;
+		// what was measured on the old one would only pull the figure off.
+		delete(t.measures, authID)
+	}
 	t.sizes[authID] = size
 	stored := make(map[string]float64, len(t.sizes))
 	for id, value := range t.sizes {

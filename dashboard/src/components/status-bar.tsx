@@ -1,39 +1,59 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Ban, Check, CircleAlert, LogIn, Pause, PiggyBank, ShieldAlert } from "lucide-react";
+import {
+  Ban,
+  CircleAlert,
+  EyeOff,
+  LoaderCircle,
+  LogIn,
+  PiggyBank,
+  ShieldAlert,
+  TriangleAlert,
+  Unplug,
+  type LucideIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 
+import { familyName } from "@/components/limits";
 import { Tip } from "@/components/ui";
-import { ago, maskLabel, parseTime, providerName, shortWhen } from "@/lib/format";
+import { ApiError } from "@/lib/api";
+import { maskLabel, parseTime, providerName, shortWhen } from "@/lib/format";
 import { useHubInfo } from "@/lib/hub-info";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import { useNow } from "@/lib/use-now";
-import { cn } from "@/lib/utils";
+
+type Tone = "warning" | "critical";
 
 type Item = {
   key: string;
-  tone: "warning" | "critical" | "neutral";
-  icon: ReactNode;
-  text: string;
-  tip: string;
-  /** Where it can be dealt with: one account, or a provider's quota. */
+  tone: Tone;
+  Icon: LucideIcon;
+  /** One or two words; the rest is in the tip. */
+  label: string;
+  /** What the tip opens with. */
+  what: string;
+  /** Who or what it is about, listed in the tip and counted on the chip. */
+  detail: string[];
+  /** Where it is dealt with: one account, a provider's quota, or the provider's own page. */
   account?: string;
   provider?: string;
+  href?: string;
 };
 
-const LINK =
-  "inline-flex items-center gap-1.5 rounded text-[13px] text-ink no-underline outline-none hover:underline focus-visible:ring-2 focus-visible:ring-line-strong";
+const CHIP =
+  "inline-flex h-9 items-center gap-2 rounded-[10px] bg-fill px-3 text-[13px] font-medium text-ink no-underline outline-none transition-colors hover:bg-fill-strong focus-visible:ring-2 focus-visible:ring-line-strong";
 
-const TONES: Record<Item["tone"], string> = {
-  warning: "text-warning",
-  critical: "text-critical",
-  neutral: "text-ink-subtle",
+const TONE_TEXT: Record<Tone, string> = { warning: "text-warning", critical: "text-critical" };
+const TONE_TILE: Record<Tone, string> = {
+  warning: "bg-warning/15 text-warning",
+  critical: "bg-critical/15 text-critical",
 };
 
 /**
- * What needs the owner, and whether the hub is up. It floats at the bottom of
- * the page while there is more to scroll and settles into place at the end.
+ * What needs the owner. It is only there when something does, or when the
+ * hub is down; it floats at the bottom of the page while there is more to
+ * scroll and settles into place at the end.
  */
 export function StatusBar() {
   const { showEmails } = useSession();
@@ -42,145 +62,194 @@ export function StatusBar() {
   const quota = useQuery(quotaQuery);
   const credentials = useQuery(credentialsQuery);
   const report = quota.data;
-  const files = credentials.data?.files ?? [];
   const name = (label: string) => maskLabel(label, showEmails);
-  const items: Item[] = [];
 
-  for (const file of files) {
-    if (file.requires_sign_in && !file.disabled) {
-      items.push({
-        key: `signin:${file.auth_index}`,
-        tone: "critical",
-        icon: <LogIn aria-hidden size={13} />,
-        text: `Sign in · ${name(file.email || file.name)}`,
-        tip: "The provider wants this account signed in again.",
-        account: file.auth_index,
-      });
+  const items = new Map<string, Item>();
+  const add = (item: Omit<Item, "detail">, detail: string) => {
+    const existing = items.get(item.key);
+    if (existing) {
+      existing.detail.push(detail);
+      // Several accounts are dealt with on the Accounts page, not on one of them.
+      delete existing.account;
+      delete existing.href;
+    } else items.set(item.key, { ...item, detail: [detail] });
+  };
+
+  // An account is named once, under the most pressing thing about it.
+  const named = new Set<string>();
+  for (const file of credentials.data?.files ?? []) {
+    if (file.disabled) {
+      // Paused is the owner's own choice.
+      named.add(file.auth_index);
+    } else if (file.requires_sign_in) {
+      named.add(file.auth_index);
+      add(
+        {
+          key: "signin",
+          tone: "critical",
+          Icon: LogIn,
+          label: "Sign in",
+          what: "The provider wants a new sign-in",
+          account: file.auth_index,
+        },
+        name(file.email || file.name),
+      );
+    } else if (file.unavailable || file.status === "error") {
+      named.add(file.auth_index);
+      add(
+        {
+          key: "down",
+          tone: "critical",
+          Icon: CircleAlert,
+          label: "Down",
+          what: "The hub cannot use",
+          account: file.auth_index,
+        },
+        name(file.email || file.name),
+      );
     }
   }
   for (const account of report?.accounts ?? []) {
+    if (named.has(account.auth_index)) continue;
     if (account.action?.kind === "verify_account") {
-      items.push({
-        key: `verify:${account.auth_index}`,
-        tone: "warning",
-        icon: <ShieldAlert aria-hidden size={13} />,
-        text: `Verify · ${name(account.label)}`,
-        tip: account.action.message,
-        account: account.auth_index,
-      });
+      add(
+        {
+          key: "verify",
+          tone: "warning",
+          Icon: ShieldAlert,
+          label: "Verify",
+          what: "Google wants the account verified",
+          account: account.auth_index,
+          ...(account.action.url ? { href: account.action.url } : {}),
+        },
+        name(account.label),
+      );
     } else if (account.error) {
-      items.push({
-        key: `error:${account.auth_index}`,
-        tone: "critical",
-        icon: <CircleAlert aria-hidden size={13} />,
-        text: `Unread · ${name(account.label)}`,
-        tip: `The hub could not read this account's limits: ${account.error}`,
-        account: account.auth_index,
-      });
+      add(
+        {
+          key: "unread",
+          tone: "warning",
+          Icon: EyeOff,
+          label: "Unread",
+          what: "The hub cannot read the limits of",
+          account: account.auth_index,
+        },
+        name(account.label),
+      );
     }
   }
   for (const advice of report?.recommendations ?? []) {
-    if (advice.action === "hold") continue;
+    if (advice.action !== "redeem_now" && advice.action !== "redeem_before_expiry") continue;
     const by = parseTime(advice.redeem_by);
-    items.push({
-      key: `banked:${advice.auth_index}:${advice.reset_id}`,
-      tone: advice.urgency === "urgent" ? "critical" : "warning",
-      icon: <PiggyBank aria-hidden size={13} />,
-      text: `Banked reset${by === null ? "" : ` · by ${shortWhen(by, now)}`}`,
-      tip: `${name(advice.label)}: ${advice.message}`,
-      provider: advice.provider,
-    });
+    add(
+      {
+        key: "banked",
+        tone: advice.urgency === "urgent" ? "critical" : "warning",
+        Icon: PiggyBank,
+        label: "Redeem",
+        what: "A banked reset is worth redeeming",
+        provider: advice.provider,
+      },
+      `${name(advice.label)}${by === null ? "" : ` by ${shortWhen(by, now)}`}`,
+    );
   }
-  // A provider with no account that has room: the default group of models only.
+  // A group of models none of whose accounts has room: requests for it fail.
+  // An account that has not been read yet is not known to be full.
   for (const routing of report?.routing ?? []) {
-    if ((routing.models ?? []).length > 0 || routing.order.length === 0) continue;
-    if (routing.order.every((entry) => entry.blocked || entry.basis === "unknown")) {
-      items.push({
-        key: `blocked:${routing.provider}`,
+    if (routing.order.length === 0 || !routing.order.every((entry) => entry.blocked)) continue;
+    const models = routing.models ?? [];
+    const family =
+      models.length > 0 ? familyName(models, routing.provider) : providerName(routing.provider);
+    add(
+      {
+        key: `full:${routing.provider}:${models.join(",")}`,
         tone: "critical",
-        icon: <Ban aria-hidden size={13} />,
-        text: `${providerName(routing.provider)} · no room`,
-        tip: "Every account of this provider is used up, in reserve or unread.",
+        Icon: Ban,
+        label: `${family} full`,
+        what: "Requests fail until a limit refills. Every account is used up or in reserve",
         provider: routing.provider,
-      });
-    }
-  }
-  const paused = files.filter((file) => file.disabled).length;
-  if (paused > 0) {
-    items.push({
-      key: "paused",
-      tone: "neutral",
-      icon: <Pause aria-hidden size={12} />,
-      text: `${paused} paused`,
-      tip: "Paused accounts take no new conversations until you resume them.",
-    });
+      },
+      models.length > 0 ? `${providerName(routing.provider)}, ${family} models` : family,
+    );
   }
 
-  const down = hub.reachable === false || (quota.isError && !report);
-  const lastRead = Math.max(
-    0,
-    ...(report?.accounts ?? []).map((account) => parseTime(account.usage_at) ?? 0),
-  );
+  // The hub is down when nothing answers, or the last read of it failed for a reason that is not ours.
+  const failed = quota.isError && !(quota.error instanceof ApiError && quota.error.status < 500);
+  const down = hub.reachable === false || failed;
+  const list = [...items.values()];
+  // Nothing wrong, nothing shown.
+  if (!down && list.length === 0) return null;
+
+  const needing = list.reduce((sum, item) => sum + item.detail.length, 0);
+  const tone: Tone = down || list.some((item) => item.tone === "critical") ? "critical" : "warning";
+  const LeadIcon = down ? Unplug : TriangleAlert;
 
   return (
-    <aside
-      className="save-bar mt-4! flex-wrap gap-x-3! gap-y-2! py-2.5! pr-4!"
-      aria-label="Hub status"
+    // The fade keeps rows from showing under and through the bar while it floats.
+    <div
+      className="sticky bottom-0 z-[2] -mx-2 mt-4 px-2 pb-4 pt-8"
+      style={{ background: "linear-gradient(to bottom, transparent, var(--hub-bg-flat) 55%)" }}
     >
-      <Tip
-        text={
-          down
-            ? "The hub did not answer the last request."
-            : `Hub ${hub.version || "version unknown"}${hub.commit ? `, commit ${hub.commit}` : ""}.`
-        }
-        className="items-center gap-2 text-[13px] font-medium text-ink"
+      <aside
+        aria-label={down ? "Hub down" : "Needs you"}
+        className="flex min-h-[68px] flex-wrap items-center gap-x-4 gap-y-3 rounded-2xl border border-line-strong bg-panel py-3.5 pl-3.5 pr-4 shadow-[0_16px_40px_-12px_rgb(0_0_0/0.55)]"
       >
         <span
           aria-hidden
-          className={cn("relative flex size-2 rounded-full", down ? "bg-critical" : "bg-good")}
-        />
-        {down ? "Hub unreachable" : "Hub up"}
-      </Tip>
-      <span aria-hidden className="h-4 w-px bg-line-strong" />
-      {items.length === 0 ? (
-        <span className="inline-flex items-center gap-1.5 text-[13px] text-ink-muted">
-          <Check aria-hidden size={14} className="text-good" />
-          Nothing needs you
+          className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${TONE_TILE[tone]}`}
+        >
+          <LeadIcon size={18} />
         </span>
-      ) : (
-        <ul className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5">
-          {items.map((item) => (
-            <li key={item.key}>
-              <Tip text={item.tip} tabStop={false}>
-                {item.provider ? (
-                  <Link to="/" search={{ provider: item.provider }} className={LINK}>
-                    <span className={TONES[item.tone]}>{item.icon}</span>
-                    {item.text}
-                  </Link>
-                ) : (
-                  <Link
-                    to="/accounts"
-                    search={item.account ? { focus: item.account } : {}}
-                    className={LINK}
-                  >
-                    <span className={TONES[item.tone]}>{item.icon}</span>
-                    {item.text}
-                  </Link>
-                )}
-              </Tip>
-            </li>
-          ))}
-        </ul>
-      )}
-      <span className="ml-auto whitespace-nowrap text-xs tabular-nums text-ink-subtle">
-        {hub.version && <span>{hub.version.replace(/^.*-/, "")}</span>}
-        {lastRead > 0 && (
-          <span>
-            {" "}
-            · read {ago(lastRead, now) === "now" ? "just now" : `${ago(lastRead, now)} ago`}
+        <span className="mr-2 whitespace-nowrap text-[15px] font-semibold text-ink">
+          {down ? "Hub down" : `${needing} ${needing === 1 ? "needs" : "need"} you`}
+        </span>
+        {down ? (
+          <span className="ml-auto inline-flex items-center gap-2 pr-1 text-[13px] text-ink-muted">
+            <LoaderCircle aria-hidden size={14} className="animate-spin" />
+            Retrying
           </span>
+        ) : (
+          <ul className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+            {list.map((item) => (
+              <li key={item.key}>
+                <Tip text={`${item.what}: ${item.detail.join(", ")}.`} tabStop={false}>
+                  <Chip item={item}>
+                    <item.Icon aria-hidden size={15} className={TONE_TEXT[item.tone]} />
+                    {item.label}
+                    {item.detail.length > 1 && (
+                      <span className="rounded-md bg-fill-strong px-1.5 text-xs leading-5 tabular-nums text-ink-muted">
+                        {item.detail.length}
+                      </span>
+                    )}
+                  </Chip>
+                </Tip>
+              </li>
+            ))}
+          </ul>
         )}
-      </span>
-    </aside>
+      </aside>
+    </div>
+  );
+}
+
+function Chip({ item, children }: { item: Item; children: ReactNode }) {
+  if (item.href) {
+    return (
+      <a href={item.href} target="_blank" rel="noreferrer" className={CHIP}>
+        {children}
+      </a>
+    );
+  }
+  if (item.provider) {
+    return (
+      <Link to="/" search={{ provider: item.provider }} className={CHIP}>
+        {children}
+      </Link>
+    );
+  }
+  return (
+    <Link to="/accounts" search={item.account ? { focus: item.account } : {}} className={CHIP}>
+      {children}
+    </Link>
   );
 }

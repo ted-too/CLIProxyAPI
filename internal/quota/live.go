@@ -139,6 +139,7 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 	}
 	snapshot.Windows = windows
 	snapshot.Size = t.sizeLocked(authID)
+	_, snapshot.SizeSet = t.sizes[authID]
 	snapshot.Measured = t.measuredLocked(authID)
 	return snapshot, true
 }

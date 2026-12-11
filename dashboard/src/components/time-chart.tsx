@@ -270,7 +270,7 @@ export function TimeChart({
           height={height}
           role="img"
           aria-label={title}
-          className="block overflow-visible"
+          className="mt-7 overflow-visible [display:block]"
         >
           <defs>
             <clipPath id={clipId}>

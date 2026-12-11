@@ -430,14 +430,16 @@ export function ProviderSection({
           >
             <Clock3 aria-hidden size={16} className="mt-0.5 shrink-0 text-warning" />
             <Tip text={item.message} className="text-ink-muted">
-              <span className="font-medium text-ink">Redeem banked reset</span> ·{" "}
-              {maskLabel(item.label, showEmails)}
-              {redeemBy !== null && (
-                <>
-                  {" "}
-                  · by <span className="font-medium text-ink">{shortWhen(redeemBy, now)}</span>
-                </>
-              )}
+              <span>
+                <span className="font-medium text-ink">Redeem banked reset</span> ·{" "}
+                {maskLabel(item.label, showEmails)}
+                {redeemBy !== null && (
+                  <>
+                    {" "}
+                    · by <span className="font-medium text-ink">{shortWhen(redeemBy, now)}</span>
+                  </>
+                )}
+              </span>
             </Tip>
           </div>
         );
