@@ -29,6 +29,10 @@ type Window struct {
 	Models []string `json:"models,omitempty"`
 	// ExceptModels excludes models whose ID contains one of these fragments.
 	ExceptModels []string `json:"except_models,omitempty"`
+	// AlsoModels are models outside Models that the provider counts against
+	// this window all the same. They are read from the responses themselves;
+	// see scope.go.
+	AlsoModels []string `json:"also_models,omitempty"`
 	// UsedPercent is 0-100.
 	UsedPercent float64 `json:"used_percent"`
 	// ResetsAt is nil while the window has not started.
@@ -74,6 +78,11 @@ func (w Window) AppliesTo(model string) bool {
 	}
 	for _, fragment := range w.Models {
 		if fragment != "" && strings.Contains(model, fragment) {
+			return true
+		}
+	}
+	for _, also := range w.AlsoModels {
+		if also != "" && strings.Contains(model, also) {
 			return true
 		}
 	}

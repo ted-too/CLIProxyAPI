@@ -115,12 +115,37 @@ again.
 
 Code: `internal/quota/models.go`, `sdk/cliproxy/account_models.go`.
 
+### Limits that cover more models than they name
+
+A provider can count a model against a limit named after another one.
+Anthropic counts Mythos against the "Weekly Fable limit", and its usage report
+names only Fable. The responses say more. Anthropic puts a limit's figures on
+a response only when the response's model draws on that limit, so a Mythos
+response carries the Fable limit and an Opus response does not.
+
+CLIProxyAPI already keeps the last response's figures per credential and
+model. The tracker reads them there: a scoped window also covers every model
+whose latest response reported it. Those models are listed in the window's
+`also_models`, and routing, the hold and the report treat them like the models
+the window names. A model is dropped again when a newer response of its own
+stops reporting the limit.
+
+Nothing is configured and no model is named in code. A model counts against a
+scoped limit from its first finished request on that account. What was
+learned is kept in the KV store for 30 days, so a restart knows it at once.
+
+A provider joins by implementing `quota.ScopeObserver` on its source. Claude
+has one.
+
+Code: `internal/quota/scope.go`.
+
 ### Hold for work only one account can do
 
 A model only one account can serve has nowhere else to go when that account
 runs out. While a conversation on such a model is live, the account keeps a
-share of every limit that model draws on. A conversation is live for 30
-minutes after its last request.
+share of every limit that model draws on, including a limit named after
+another model (see above). A conversation is live for 30 minutes after its
+last request.
 
 The share is room for one hour of the exclusive work at its recent pace. The
 hub takes the window's measured pace and multiplies it by the part of the
@@ -274,7 +299,7 @@ Query: `model` (return only the order this model gets), `refresh`:
 | `min_refresh_interval_seconds` | Shortest gap between two reads of one credential. |
 | `accounts[]` | `auth_index`, `provider`, `label`, `plan`, `checked_at` (last full read), `usage_at` (last usage figures), `error`. |
 | `accounts[].models`, `accounts[].exclusive_models` | The model IDs the account reports, and those among them no other credential can serve. Absent for providers that cannot list models. |
-| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `used_percent`, `resets_at`, `burn_percent_per_minute` (measured, omitted while zero), `reserve_percent`, and `hold` while a share is kept for exclusive work: `percent`, `models`, `conversations`, `until`. |
+| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `also_models` (models the limit covers beyond those it names), `used_percent`, `resets_at`, `burn_percent_per_minute` (measured, omitted while zero), `reserve_percent`, and `hold` while a share is kept for exclusive work: `percent`, `models`, `conversations`, `until`. |
 | `accounts[].banked_resets[]` | `id`, `label`, `clears` (window IDs), `count`, `expires_at`, `usable`, `requires_limit`, `unavailable_reason`. |
 | `routing[]` | One entry per `provider` and model family: `models` (name fragments the order applies to; absent means every model no other entry of the provider names) and `order[]` of `rank`, `auth_index`, `label`, `deadline`, `basis`, `basis_id`, `blocked`. |
 | `recommendations[]` | One per banked reset: `action`, `reason`, `message`, `urgency`, `expires_at`, `redeem_by`, `refills[]`. |

@@ -260,8 +260,26 @@ func (ClaudeSource) Observe(auth *coreauth.Auth) ([]Window, time.Time) {
 	if auth == nil || len(auth.Quota.Signals) == 0 || auth.Quota.ObservedAt.IsZero() {
 		return nil, time.Time{}
 	}
-	signals := make(map[string]string, len(auth.Quota.Signals))
-	for key, value := range auth.Quota.Signals {
+	return claudeReportedWindows(auth.Quota.Signals), auth.Quota.ObservedAt.UTC()
+}
+
+// ReportedWindows implements ScopeObserver. Claude puts a limit's figures on
+// a response only when the response's model draws on that limit.
+func (ClaudeSource) ReportedWindows(signals map[string]string) []string {
+	var ids []string
+	for _, w := range claudeReportedWindows(signals) {
+		ids = append(ids, w.ID)
+	}
+	return ids
+}
+
+// claudeReportedWindows reads the limit windows one response reported.
+func claudeReportedWindows(observed map[string]string) []Window {
+	if len(observed) == 0 {
+		return nil
+	}
+	signals := make(map[string]string, len(observed))
+	for key, value := range observed {
 		signals[strings.ToLower(key)] = strings.TrimSpace(value)
 	}
 	var windows []Window
@@ -282,7 +300,7 @@ func (ClaudeSource) Observe(auth *coreauth.Auth) ([]Window, time.Time) {
 		}
 		windows = append(windows, w)
 	}
-	return windows, auth.Quota.ObservedAt.UTC()
+	return windows
 }
 
 // AntigravitySource reads Antigravity limits and banked resets from the

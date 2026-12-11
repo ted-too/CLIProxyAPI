@@ -83,6 +83,7 @@ func (t *Tracker) Flush(ctx context.Context) {
 	}
 	t.flushHistory(ctx)
 	t.flushHold(ctx)
+	t.flushScopes(ctx)
 }
 
 // restore loads stored state for the given credentials. A restored

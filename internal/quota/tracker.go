@@ -62,15 +62,19 @@ type Tracker struct {
 	peers map[string]string
 	// live, mix, serves and release back the hold for work only one account
 	// can do; see hold.go.
-	live      map[string]map[string]map[string]time.Time
-	mix       map[string]*workMix
-	serves    func(authID, model string) bool
-	release   func(sessionID string)
-	ctx       context.Context
-	creds     Credentials
-	cfg       func() *config.Config
-	now       func() time.Time
-	startOnce sync.Once
+	live    map[string]map[string]map[string]time.Time
+	mix     map[string]*workMix
+	serves  func(authID, model string) bool
+	release func(sessionID string)
+	// scopes holds, per credential and window, the models seen drawing on a
+	// limit its name does not cover; see scope.go.
+	scopes      map[string]map[string]map[string]time.Time
+	scopesDirty bool
+	ctx         context.Context
+	creds       Credentials
+	cfg         func() *config.Config
+	now         func() time.Time
+	startOnce   sync.Once
 }
 
 // NewTracker builds a tracker with the given sources.
@@ -91,6 +95,7 @@ func NewTracker(sources ...Source) *Tracker {
 		peers:           make(map[string]string),
 		live:            make(map[string]map[string]map[string]time.Time),
 		mix:             make(map[string]*workMix),
+		scopes:          make(map[string]map[string]map[string]time.Time),
 		ctx:             context.Background(),
 		now:             time.Now,
 	}
@@ -136,6 +141,7 @@ func (t *Tracker) Start(ctx context.Context) {
 			t.restoreModels(ctx, auths)
 		}
 		t.restoreHold(ctx)
+		t.restoreScopes(ctx)
 		t.restoreSizes(ctx)
 		t.startHistory(ctx)
 		first := make(chan struct{})

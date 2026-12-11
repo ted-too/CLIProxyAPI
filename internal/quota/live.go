@@ -113,12 +113,14 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 				t.recordLocked(snapshot)
 			}
 		}
+		t.learnScopesLocked(auth, snapshot)
 	}
 	windows := make([]Window, len(snapshot.Windows))
 	copy(windows, snapshot.Windows)
 	held := t.heldWorkLocked(authID, now)
 	for i := range windows {
 		w := &windows[i]
+		w.AlsoModels = t.alsoModelsLocked(authID, *w)
 		key := authID + "|" + w.ID
 		state := t.burn[key]
 		if state == nil {
