@@ -35,6 +35,13 @@ export const cacheQuery = (days: number) =>
     placeholderData: (previous) => previous,
   });
 
+export const activityQuery = queryOptions({
+  queryKey: ["activity"],
+  queryFn: api.activity,
+  refetchInterval: 15 * SECOND,
+  staleTime: 8 * SECOND,
+});
+
 export const credentialsQuery = queryOptions({
   queryKey: ["credentials"],
   queryFn: api.credentials,

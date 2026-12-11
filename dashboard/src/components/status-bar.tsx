@@ -11,16 +11,19 @@ import {
   ShieldAlert,
   TriangleAlert,
   Unplug,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { familyName } from "@/components/limits";
+import { problemKind } from "@/components/problems";
 import { BrandIcon, Tip } from "@/components/ui";
+import { failingNow } from "@/lib/activity";
 import { ApiError } from "@/lib/api";
 import { maskLabel, parseTime, providerName, shortWhen } from "@/lib/format";
 import { useHubInfo } from "@/lib/hub-info";
-import { credentialsQuery, quotaQuery } from "@/lib/queries";
+import { activityQuery, credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import { useNow } from "@/lib/use-now";
 
@@ -38,10 +41,11 @@ type Item = {
   what: string;
   /** Who or what it is about, listed in the tip and counted on the chip. */
   detail: string[];
-  /** Where it is dealt with: one account, a provider's quota, or the provider's own page. */
+  /** Where it is dealt with: one account, a provider's quota, the provider's own page, or the Activity page. */
   account?: string;
   provider?: string;
   href?: string;
+  activity?: boolean;
 };
 
 // The same height and type as the page's other buttons. In a narrow bar a chip is its icon and count.
@@ -65,6 +69,7 @@ export function StatusBar() {
   const hub = useHubInfo();
   const quota = useQuery(quotaQuery);
   const credentials = useQuery(credentialsQuery);
+  const activity = useQuery(activityQuery);
   const report = quota.data;
   const name = (label: string) => maskLabel(label, showEmails);
 
@@ -105,6 +110,21 @@ export function StatusBar() {
         what: "The hub answered with an error, so this page may be out of date",
       },
       hubError.message,
+    );
+  }
+
+  // Tries that keep failing right now and have not been seen to go through.
+  for (const [kind, count] of failingNow(activity.data?.problems ?? [], now)) {
+    add(
+      {
+        key: "failing",
+        tone: "critical",
+        Icon: Zap,
+        label: "Failing",
+        what: "Requests failed in the last 10 minutes and did not go through on a retry",
+        activity: true,
+      },
+      `${count} ${problemKind(kind).plural}`,
     );
   }
 
@@ -320,6 +340,13 @@ function Chip({ item, children }: { item: Item; children: ReactNode }) {
     );
   }
   if (item.key === "error") return <span className={CHIP}>{children}</span>;
+  if (item.activity) {
+    return (
+      <Link to="/activity" search={{ show: "failures" }} className={CHIP}>
+        {children}
+      </Link>
+    );
+  }
   return (
     <Link to="/accounts" search={item.account ? { focus: item.account } : {}} className={CHIP}>
       {children}

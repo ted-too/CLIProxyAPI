@@ -207,6 +207,14 @@ type session struct {
 	Compactions int64              `json:"compactions"`
 	Cold        ColdRequests       `json:"cold"`
 	Total       Totals             `json:"total"`
+	// LastAuthIndex and LastModel are the credential and model of its latest
+	// request.
+	LastAuthIndex string `json:"last_auth_index,omitempty"`
+	LastModel     string `json:"last_model,omitempty"`
+	// Released is set when the owner let the conversation go from its
+	// credential: routing then picks afresh, without preferring the one that
+	// served it last. Its next request clears it.
+	Released bool `json:"released,omitempty"`
 }
 
 // Tracker aggregates usage records. It implements usage.Plugin.
@@ -303,6 +311,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	t.dirtySessions = true
 	s.Total.add(one)
 	s.LastAt = at
+	s.LastAuthIndex, s.LastModel, s.Released = record.AuthIndex, strings.TrimSpace(record.Model), false
 	if !contains(s.Accounts, record.AuthIndex) {
 		s.Accounts = append(s.Accounts, record.AuthIndex)
 	}
@@ -358,7 +367,7 @@ func (t *Tracker) LastCredential(sessionID string, now time.Time) (string, bool)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.sessions[sessionID]
-	if s == nil {
+	if s == nil || s.Released {
 		return "", false
 	}
 	var authID string
@@ -372,6 +381,82 @@ func (t *Tracker) LastCredential(sessionID string, now time.Time) (string, bool)
 		return "", false
 	}
 	return authID, true
+}
+
+// Release makes routing forget which credential last served a conversation,
+// until its next request. It reports whether the conversation is known.
+func (t *Tracker) Release(sessionID string) bool {
+	if t == nil || sessionID == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.sessions[sessionID]
+	if s == nil {
+		return false
+	}
+	s.Released = true
+	t.dirtySessions = true
+	return true
+}
+
+// LiveConversation is a conversation that made a request recently.
+type LiveConversation struct {
+	SessionID string `json:"session_id"`
+	Provider  string `json:"provider"`
+	// Model and AuthIndex are those of its latest request.
+	Model     string `json:"model"`
+	AuthIndex string `json:"auth_index"`
+	// Bound is whether routing still holds it on a credential, and
+	// BoundAuthIndex which one: where its next request goes. Both are filled
+	// in by the management handler, which can ask the router.
+	Bound          bool      `json:"bound"`
+	BoundAuthIndex string    `json:"bound_auth_index,omitempty"`
+	StartedAt      time.Time `json:"started_at"`
+	LastAt         time.Time `json:"last_at"`
+	Moves          int64     `json:"moves"`
+	Total          Totals    `json:"total"`
+}
+
+// Live returns the conversations whose latest request was within window of
+// now, most recent first. Only finished requests are seen, so a conversation
+// in the middle of one long answer shows the time of the request before it.
+func (t *Tracker) Live(now time.Time, window time.Duration) []LiveConversation {
+	out := []LiveConversation{}
+	if t == nil {
+		return out
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range t.sessions {
+		if now.Sub(s.LastAt) > window {
+			continue
+		}
+		live := LiveConversation{
+			SessionID: s.ID, Provider: s.Provider, Model: s.LastModel, AuthIndex: s.LastAuthIndex,
+			StartedAt: s.StartedAt.UTC(), LastAt: s.LastAt.UTC(), Moves: s.Moves, Total: s.Total.withRate(),
+		}
+		// State saved before these were kept has neither.
+		if live.AuthIndex == "" && len(s.Accounts) > 0 {
+			live.AuthIndex = s.Accounts[len(s.Accounts)-1]
+		}
+		if live.Model == "" {
+			var last time.Time
+			for model, st := range s.Models {
+				if st != nil && st.LastAt.After(last) {
+					live.Model, last = model, st.LastAt
+				}
+			}
+		}
+		out = append(out, live)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].LastAt.Equal(out[j].LastAt) {
+			return out[i].LastAt.After(out[j].LastAt)
+		}
+		return out[i].SessionID < out[j].SessionID
+	})
+	return out
 }
 
 func dateOf(at time.Time) string { return at.UTC().Format("2006-01-02") }

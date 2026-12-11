@@ -233,3 +233,37 @@ func TestUsageIsAlsoTalliedPerModel(t *testing.T) {
 		t.Fatalf("accounts %d total %+v", len(report.Accounts), report.Total)
 	}
 }
+
+func TestLiveConversationsAndRelease(t *testing.T) {
+	tracker := NewTracker()
+	feedAll(tracker,
+		claudeTurn("old", "a", "claude-opus-5-5", start, 100, 0, 20000),
+		claudeTurn("s1", "a", "claude-opus-5-5", start.Add(50*time.Minute), 100, 0, 20000),
+		claudeTurn("s1", "b", "claude-haiku-5-5", start.Add(55*time.Minute), 100, 0, 20000),
+		claudeTurn("s2", "a", "claude-opus-5-5", start.Add(58*time.Minute), 100, 20000, 0),
+	)
+	now := start.Add(time.Hour)
+	live := tracker.Live(now, 30*time.Minute)
+	if len(live) != 2 || live[0].SessionID != "s2" || live[1].SessionID != "s1" {
+		t.Fatalf("live %+v", live)
+	}
+	if live[1].AuthIndex != "idx-b" || live[1].Model != "claude-haiku-5-5" || live[1].Total.Requests != 2 {
+		t.Fatalf("latest request of s1 %+v", live[1])
+	}
+
+	// Routing prefers the credential that served a conversation last, until
+	// the owner lets it go; its next request makes it stick again.
+	if authID, ok := tracker.LastCredential("s2", now); !ok || authID != "a" {
+		t.Fatalf("last credential %q %v", authID, ok)
+	}
+	if !tracker.Release("s2") || tracker.Release("nobody") {
+		t.Fatal("release must know s2 and not know a stranger")
+	}
+	if _, ok := tracker.LastCredential("s2", now); ok {
+		t.Fatal("a released conversation must not be held to its last credential")
+	}
+	feedAll(tracker, claudeTurn("s2", "b", "claude-opus-5-5", now, 100, 0, 20000))
+	if authID, ok := tracker.LastCredential("s2", now.Add(time.Minute)); !ok || authID != "b" {
+		t.Fatalf("after its next request: %q %v", authID, ok)
+	}
+}

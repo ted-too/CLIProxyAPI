@@ -205,3 +205,58 @@ export type Credential = {
 };
 
 export type CredentialList = { files: Credential[]; observed_at?: string };
+
+/** A conversation that made a request recently. */
+export type LiveConversation = {
+  session_id: string;
+  provider: string;
+  /** The model and account of its latest request. */
+  model: string;
+  auth_index: string;
+  /** Whether routing still holds it on an account, and which: where its next request goes. */
+  bound: boolean;
+  bound_auth_index?: string;
+  started_at: string;
+  last_at: string;
+  moves: number;
+  total: CacheTally;
+};
+
+export type ProblemKind =
+  | "rate_limited"
+  | "auth"
+  | "overloaded"
+  | "upstream"
+  | "request"
+  | "truncated"
+  | "network"
+  | "moved";
+
+/** One line of what went wrong: tries that failed the same way, or a conversation that changed account. */
+export type Problem = {
+  at: string;
+  last_at: string;
+  kind: ProblemKind | string;
+  count: number;
+  /** How many of those tries belonged to a request that then went through. */
+  recovered: number;
+  provider: string;
+  model?: string;
+  /** The account it happened on; for a move, the one the conversation went to. */
+  auth_index: string;
+  from_auth_index?: string;
+  session_id?: string;
+  status?: number;
+  /** The provider's own words; for a move, those of the failure before it. */
+  message?: string;
+  /** For a move: the kind of failure that came before it, when one was seen. */
+  cause?: ProblemKind | string;
+};
+
+export type ActivityReport = {
+  generated_at: string;
+  window_minutes: number;
+  window_hours: number;
+  conversations: LiveConversation[];
+  problems: Problem[];
+};

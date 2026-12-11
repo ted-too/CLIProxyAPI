@@ -46,6 +46,8 @@ func (s *Server) registerManagementV8Routes() {
 	v8.GET("/routing/quota/history", mgmtV8.GetRoutingQuotaHistory)
 	v8.PUT("/routing/quota/size", mgmtV8.PutRoutingQuotaSize)
 	v8.GET("/observability/cache", mgmtV8.GetCacheHealth)
+	v8.GET("/observability/activity", mgmtV8.GetActivity)
+	v8.POST("/routing/conversations/release", mgmtV8.ReleaseConversation)
 	v8.GET("/routing/model-definitions/:channel", s.mgmt.GetStaticModelDefinitions)
 	v8.POST("/routing/model-definitions/refresh", s.mgmt.RefreshModelDefinitions)
 	v8.POST("/models/refresh", s.mgmt.RefreshModelDefinitions)

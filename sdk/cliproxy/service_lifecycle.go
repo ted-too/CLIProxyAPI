@@ -10,6 +10,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/cachehealth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/problems"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/quota"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -63,6 +64,7 @@ func (s *Service) Run(ctx context.Context) error {
 	// not the statistics queue is enabled.
 	usage.RegisterNamedPlugin("cache-health", cachehealth.Default())
 	usage.RegisterNamedPlugin("quota-reads", quota.Default())
+	usage.RegisterNamedPlugin("problems", problems.Default())
 	cfg := s.currentConfig()
 	homeEnabled := cfg != nil && cfg.Home.Enabled
 	if homeEnabled {
@@ -120,6 +122,7 @@ func (s *Service) Run(ctx context.Context) error {
 		quota.Default().Start(ctx)
 		// Cache tallies are restored from, and periodically written to, the KV store.
 		cachehealth.Default().Start(ctx)
+		problems.Default().Start(ctx)
 		log.Infof("quota tracker started (on-demand reads, at most one per account every %s)", quota.DefaultInterval)
 	}
 

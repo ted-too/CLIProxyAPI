@@ -1,5 +1,6 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
+  Activity,
   DatabaseZap,
   Gauge,
   LogOut,
@@ -18,8 +19,13 @@ import { updateSession, useSession } from "@/lib/session";
 // a rounded window and a title bar. The block's own pages and its details
 // panel are not used; this app's pages are drawn inside with its styles.
 
-const NAV: { to: "/" | "/cache" | "/accounts" | "/settings"; label: string; Icon: LucideIcon }[] = [
+const NAV: {
+  to: "/" | "/activity" | "/cache" | "/accounts" | "/settings";
+  label: string;
+  Icon: LucideIcon;
+}[] = [
   { to: "/", label: "Quota", Icon: Gauge },
+  { to: "/activity", label: "Activity", Icon: Activity },
   { to: "/cache", label: "Cache", Icon: DatabaseZap },
   { to: "/accounts", label: "Accounts", Icon: UsersRound },
   { to: "/settings", label: "Settings", Icon: Settings2 },

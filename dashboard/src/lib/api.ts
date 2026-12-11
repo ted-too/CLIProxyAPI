@@ -1,6 +1,12 @@
 import { noteAnswer, noteUnreachable } from "./hub-info";
 import { getSession, updateSession } from "./session";
-import type { CacheReport, CredentialList, QuotaHistory, QuotaReport } from "./types";
+import type {
+  ActivityReport,
+  CacheReport,
+  CredentialList,
+  QuotaHistory,
+  QuotaReport,
+} from "./types";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -97,6 +103,19 @@ export const api = {
     request<QuotaHistory>(`/routing/quota/history?days=${days}`).then(tidyHistory),
   cache: (days: number) =>
     request<CacheReport>(`/observability/cache?days=${days}&limit=100`).then(tidyCache),
+  /** Conversations of the last hour and problems of the last day. Asks no provider. */
+  activity: () =>
+    request<ActivityReport>("/observability/activity?minutes=60&hours=24").then((report) => ({
+      ...report,
+      conversations: report.conversations ?? [],
+      problems: report.problems ?? [],
+    })),
+  /** Lets a conversation go from its account, so its next request is routed afresh. */
+  releaseConversation: (sessionId: string) =>
+    request<unknown>("/routing/conversations/release", {
+      method: "POST",
+      body: JSON.stringify({ session_id: sessionId }),
+    }),
   credentials: () => request<CredentialList>("/credentials"),
   /** Removes an account from the hub. It can be added again by signing in. */
   removeCredential: (name: string) =>
