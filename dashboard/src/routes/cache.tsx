@@ -1,17 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, createFileRoute, stripSearchParams, useNavigate } from "@tanstack/react-router";
+import { RefreshCcw } from "lucide-react";
 import { useId, useMemo, type CSSProperties, type ReactNode } from "react";
 
 import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { BrandAvatar, BrandIcon, Empty, Pill, providerColor } from "@/components/ui";
-import { ago, compact, maskLabel, parseTime, percent, providerName } from "@/lib/format";
+import { BrandAvatar, BrandIcon, Empty, Tip, providerColor } from "@/components/ui";
+import { compact, maskLabel, percent } from "@/lib/format";
 import { cacheQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
-import type { CacheConversation, CacheReport } from "@/lib/types";
-import { useNow } from "@/lib/use-now";
+import type { CacheReport } from "@/lib/types";
 
 const RANGES = [
   { id: "7", label: "7 days" },
@@ -54,28 +54,6 @@ function dailyTotals(report: CacheReport): Day[] {
     .toSorted((a, b) => a.date.localeCompare(b.date));
 }
 
-const VERDICTS: Record<string, { label: string; tone: "good" | "warning" | "bad"; title: string }> =
-  {
-    healthy: {
-      label: "Healthy",
-      tone: "good",
-      title: "Turns read their earlier prompt from cache.",
-    },
-    moved: {
-      label: "Moved",
-      tone: "warning",
-      title: "The conversation changed account and re-sent its history uncached.",
-    },
-    rewriting: {
-      label: "Rewriting",
-      tone: "bad",
-      title: "The cache keeps being written again without being read.",
-    },
-  };
-
-/** Conversations with a problem are listed first. */
-const VERDICT_ORDER = ["rewriting", "moved", "healthy"];
-
 const shortDay = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -88,7 +66,6 @@ function CachePage() {
   const id = useId();
   const days = search.days ?? 7;
   const { showEmails } = useSession();
-  const now = useNow();
   const cache = useQuery(cacheQuery(days));
   const report = cache.data;
   const daily = useMemo(() => (report ? dailyTotals(report) : []), [report]);
@@ -96,6 +73,19 @@ function CachePage() {
     () => new Map((report?.accounts ?? []).map((account) => [account.auth_index, account.label])),
     [report],
   );
+  // Conversations are listed on the Activity page; here they only put a name to a finding.
+  // A finding is about a conversation; one that has been quiet for a day is
+  // history, and Activity no longer lists it.
+  const generated = Date.parse(report?.generated_at ?? "");
+  const findings = (report?.findings ?? [])
+    .map((finding) => ({
+      finding,
+      conversation: report?.conversations.find((entry) => entry.session_id === finding.session_id),
+    }))
+    .filter(
+      ({ conversation }) =>
+        !conversation || !(generated - Date.parse(conversation.last_at) > 24 * 3_600_000),
+    );
   const accounts = (report?.accounts ?? []).toSorted(
     (a, b) => b.total.input_tokens - a.total.input_tokens,
   );
@@ -329,63 +319,64 @@ function CachePage() {
               </section>
             )}
 
-            {(report.findings ?? []).length > 0 && (
+            {findings.length > 0 && (
               <section
                 className="card enter mb-4 p-6!"
                 style={{ "--i": 4 } as CSSProperties}
                 aria-labelledby={`${id}-findings`}
               >
-                <div className="block-head">
-                  <h2 id={`${id}-findings`} className="block-title">
-                    Worth a look
-                  </h2>
-                </div>
-                <ul className="pr-list">
-                  {(report.findings ?? []).map((finding) => (
+                <h2 id={`${id}-findings`} className="mb-1 text-[15px] font-semibold text-ink">
+                  Worth a look
+                </h2>
+                <ul className="divide-y divide-line">
+                  {findings.map(({ finding, conversation }) => (
                     <li
                       key={`${finding.code}:${finding.session_id ?? finding.auth_index ?? ""}`}
-                      className="pr-row"
+                      className="flex items-center gap-3 py-3"
                     >
-                      <div className="pr-text">
-                        <p className="pr-sub">{finding.message}</p>
+                      <Tip text={finding.message}>
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning">
+                          <RefreshCcw aria-hidden size={16} />
+                        </span>
+                      </Tip>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] font-medium text-ink">
+                          {finding.code === "cache_rewriting" ? "Rewriting its cache" : "Check"}
+                        </p>
+                        <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-subtle">
+                          {conversation ? (
+                            <>
+                              <BrandIcon provider={conversation.provider} size={12} />
+                              <span className="truncate">
+                                {(conversation.models ?? []).join(", ") || "Unknown model"} ·{" "}
+                                {(conversation.accounts ?? [])
+                                  .map((index) =>
+                                    maskLabel(labels.get(index) ?? index.slice(0, 8), showEmails),
+                                  )
+                                  .join(", ")}{" "}
+                                · {percent(conversation.total.hit_rate * 100, 0)} from cache
+                              </span>
+                            </>
+                          ) : (
+                            <span className="truncate">{finding.message}</span>
+                          )}
+                        </p>
                       </div>
-                      <Pill tone="warning">Check</Pill>
+                      {finding.session_id && (
+                        <Link
+                          to="/activity"
+                          search={{ show: "all", since: 24, focus: finding.session_id }}
+                          className="link-more no-underline"
+                        >
+                          Open
+                        </Link>
+                      )}
                     </li>
                   ))}
                 </ul>
               </section>
             )}
 
-            <section
-              className="card enter mb-4 p-6!"
-              style={{ "--i": 4.5 } as CSSProperties}
-              aria-labelledby={`${id}-conversations`}
-            >
-              <div className="block-head">
-                <h2 id={`${id}-conversations`} className="block-title">
-                  Recent conversations
-                </h2>
-              </div>
-              {report.conversations.length === 0 ? (
-                <p className="text-[13px] text-ink-subtle">No conversations yet.</p>
-              ) : (
-                <ul className="pr-list">
-                  {report.conversations
-                    .toSorted(
-                      (a, b) => VERDICT_ORDER.indexOf(a.verdict) - VERDICT_ORDER.indexOf(b.verdict),
-                    )
-                    .map((conversation) => (
-                      <ConversationRow
-                        key={conversation.session_id}
-                        conversation={conversation}
-                        labels={labels}
-                        now={now}
-                        showEmails={showEmails}
-                      />
-                    ))}
-                </ul>
-              )}
-            </section>
             {!report.persisted && (
               <p className="text-xs text-ink-subtle">
                 The hub's store is off, so these tallies last only until it restarts.
@@ -396,55 +387,6 @@ function CachePage() {
         <StatusBar />
       </div>
     </Shell>
-  );
-}
-
-function ConversationRow({
-  conversation,
-  labels,
-  now,
-  showEmails,
-}: {
-  conversation: CacheConversation;
-  labels: Map<string, string>;
-  now: number;
-  showEmails: boolean;
-}) {
-  const verdict = VERDICTS[conversation.verdict];
-  const cold =
-    conversation.cold_requests.account_changed +
-    conversation.cold_requests.idle_gap +
-    conversation.cold_requests.unexplained;
-  const last = parseTime(conversation.last_at);
-  const accounts = (conversation.accounts ?? []).map((id) =>
-    maskLabel(labels.get(id) ?? id.slice(0, 8), showEmails),
-  );
-  return (
-    <li className="pr-row">
-      <BrandAvatar provider={conversation.provider} />
-      <div className="pr-text">
-        <p className="pr-title">
-          {(conversation.models ?? []).join(", ") || providerName(conversation.provider)}
-        </p>
-        <p className="pr-sub">
-          {accounts.join(", ") || "Unknown account"} ·{" "}
-          {conversation.total.requests.toLocaleString()} req ·{" "}
-          {compact(conversation.total.input_tokens)}
-          {cold > 0 && ` · ${cold} cold`}
-          {last !== null && ` · ${ago(last, now)}`}
-        </p>
-      </div>
-      <span className="text-[13px] tabular-nums text-ink-muted">
-        {percent(conversation.total.hit_rate * 100, 0)}
-      </span>
-      {verdict ? (
-        <Pill tone={verdict.tone} tip={verdict.title}>
-          {verdict.label}
-        </Pill>
-      ) : (
-        <Pill tone="neutral">{conversation.verdict}</Pill>
-      )}
-    </li>
   );
 }
 

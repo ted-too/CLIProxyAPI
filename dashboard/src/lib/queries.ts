@@ -35,12 +35,15 @@ export const cacheQuery = (days: number) =>
     placeholderData: (previous) => previous,
   });
 
-export const activityQuery = queryOptions({
-  queryKey: ["activity"],
-  queryFn: api.activity,
-  refetchInterval: 15 * SECOND,
-  staleTime: 8 * SECOND,
-});
+/** What ran in the last so many minutes, and what went wrong in the last day. */
+export const activityQuery = (minutes = 60) =>
+  queryOptions({
+    queryKey: ["activity", minutes],
+    queryFn: () => api.activity(minutes),
+    refetchInterval: 15 * SECOND,
+    staleTime: 8 * SECOND,
+    placeholderData: (previous) => previous,
+  });
 
 export const credentialsQuery = queryOptions({
   queryKey: ["credentials"],

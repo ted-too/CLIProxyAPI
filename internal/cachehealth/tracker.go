@@ -463,7 +463,27 @@ type LiveConversation struct {
 	StartedAt      time.Time `json:"started_at"`
 	LastAt         time.Time `json:"last_at"`
 	Moves          int64     `json:"moves"`
-	Total          Totals    `json:"total"`
+	// ResentTokens is the input sent uncached because of those moves.
+	ResentTokens int64 `json:"resent_tokens"`
+	// Verdict is how its cache is doing, as in the cache report: healthy,
+	// moved or rewriting. Cold counts the turns that should have read their
+	// previous prompt from cache and did not, by cause.
+	Verdict string       `json:"verdict"`
+	Cold    ColdRequests `json:"cold_requests"`
+	Total   Totals       `json:"total"`
+}
+
+// verdictOf says how a conversation's cache is doing. Only a provider that
+// reports cache writes can show a rewrite.
+func verdictOf(s *session) string {
+	switch {
+	case reporting(s.Total) == ReportingReadWrite && rewriting(s.Cold.Unexplained, s.Total.Requests):
+		return VerdictRewriting
+	case s.Moves > 0:
+		return VerdictMoved
+	default:
+		return VerdictHealthy
+	}
 }
 
 // Live returns the conversations whose latest request was within window of
@@ -482,8 +502,8 @@ func (t *Tracker) Live(now time.Time, window time.Duration) []LiveConversation {
 		}
 		live := LiveConversation{
 			SessionID: s.ID, Provider: s.Provider, Model: s.LastModel, AuthIndex: s.LastAuthIndex,
-			ParentSessionID: s.Parent,
-			StartedAt:       s.StartedAt.UTC(), LastAt: s.LastAt.UTC(), Moves: s.Moves, Total: s.Total.withRate(),
+			ParentSessionID: s.Parent, ResentTokens: s.Resent, Verdict: verdictOf(s), Cold: s.Cold,
+			StartedAt: s.StartedAt.UTC(), LastAt: s.LastAt.UTC(), Moves: s.Moves, Total: s.Total.withRate(),
 		}
 		var main *stream
 		for model, st := range s.Models {
@@ -684,16 +704,12 @@ func (t *Tracker) Report(ctx context.Context, now time.Time, limit, days int) Re
 			conv.Models = append(conv.Models, model)
 		}
 		sort.Strings(conv.Models)
-		switch {
-		// Only a provider that reports cache writes can show a rewrite.
-		case conv.CacheReporting == ReportingReadWrite && rewriting(s.Cold.Unexplained, s.Total.Requests):
-			conv.Verdict = VerdictRewriting
+		conv.Verdict = verdictOf(&s)
+		if conv.Verdict == VerdictRewriting {
 			report.Findings = append(report.Findings, Finding{
 				Severity: "warning", Code: "cache_rewriting", SessionID: s.ID,
 				Message: "This conversation kept writing its prompt to cache instead of reading it, on the same account and without long pauses. Session affinity or caching is not holding for it.",
 			})
-		case s.Moves > 0:
-			conv.Verdict = VerdictMoved
 		}
 		if limit <= 0 || i < limit {
 			report.Conversations = append(report.Conversations, conv)

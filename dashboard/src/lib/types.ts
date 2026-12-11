@@ -223,6 +223,12 @@ export type LiveConversation = {
   started_at: string;
   last_at: string;
   moves: number;
+  /** Input sent uncached because of those moves. */
+  resent_tokens?: number;
+  /** How its cache is doing: rewriting means it keeps writing its prompt to cache without reading it back. */
+  verdict?: "healthy" | "moved" | "rewriting" | string;
+  /** Turns that should have read their previous prompt from cache and did not, by cause. */
+  cold_requests?: { account_changed: number; idle_gap: number; unexplained: number };
   total: CacheTally;
 };
 

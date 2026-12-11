@@ -69,7 +69,7 @@ export function StatusBar() {
   const hub = useHubInfo();
   const quota = useQuery(quotaQuery);
   const credentials = useQuery(credentialsQuery);
-  const activity = useQuery(activityQuery);
+  const activity = useQuery(activityQuery());
   const report = quota.data;
   const name = (label: string) => maskLabel(label, showEmails);
 
@@ -342,7 +342,7 @@ function Chip({ item, children }: { item: Item; children: ReactNode }) {
   if (item.key === "error") return <span className={CHIP}>{children}</span>;
   if (item.activity) {
     return (
-      <Link to="/activity" search={{ show: "failures" }} className={CHIP}>
+      <Link to="/activity" search={{ show: "failures", since: 1 }} className={CHIP}>
         {children}
       </Link>
     );

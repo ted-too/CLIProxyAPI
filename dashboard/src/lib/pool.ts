@@ -486,3 +486,22 @@ export function providersOf(report: QuotaReport): { provider: string; accounts: 
   }
   return [...groups].map(([provider, accounts]) => ({ provider, accounts }));
 }
+
+/**
+ * The limit with the least left on it, which is the one that will stop an
+ * account first. A limit whose reset time has passed counts as full again.
+ * Null when the account reports no limits.
+ */
+export function tightestWindow(
+  windows: QuotaWindow[],
+  now: number,
+): { window: QuotaWindow; left: number } | null {
+  let tightest: { window: QuotaWindow; left: number } | null = null;
+  for (const window of windows) {
+    const reset = window.resets_at ? Date.parse(window.resets_at) : Number.NaN;
+    const used = reset <= now ? 0 : Math.max(0, Math.min(100, window.used_percent));
+    const left = 100 - used;
+    if (tightest === null || left < tightest.left) tightest = { window, left };
+  }
+  return tightest;
+}

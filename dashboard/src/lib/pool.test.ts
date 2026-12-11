@@ -9,6 +9,7 @@ import {
   poolAccounts,
   poolSeries,
   project,
+  tightestWindow,
   valueAt,
   type Family,
   type PoolAccount,
@@ -433,5 +434,31 @@ describe("plan sizes", () => {
     expect(large.accounts["large"]?.at(-1)?.v).toBeCloseTo(98);
     expect(small.line[0]?.v).toBe(500);
     expect(large.line.at(-1)?.v).toBeCloseTo(980);
+  });
+});
+
+describe("tightestWindow", () => {
+  const limit = (id: string, used: number, resetIn?: number): QuotaWindow =>
+    ({
+      id,
+      kind: "weekly",
+      label: id,
+      used_percent: used,
+      ...(resetIn === undefined ? {} : { resets_at: iso(NOW + resetIn) }),
+    }) as QuotaWindow;
+
+  it("is the limit with the least left", () => {
+    const found = tightestWindow([limit("a", 20, DAY), limit("b", 91, HOUR), limit("c", 60)], NOW);
+    expect(found?.window.id).toBe("b");
+    expect(found?.left).toBe(9);
+  });
+
+  it("counts a limit whose reset has passed as full again", () => {
+    const found = tightestWindow([limit("gone", 100, -HOUR), limit("b", 40, DAY)], NOW);
+    expect(found?.window.id).toBe("b");
+  });
+
+  it("is null without limits", () => {
+    expect(tightestWindow([], NOW)).toBeNull();
   });
 });

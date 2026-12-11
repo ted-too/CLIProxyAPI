@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
+import { Link, createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -9,9 +9,10 @@ import {
   Ellipsis,
   Info,
   Moon,
+  RefreshCcw,
   ShieldCheck,
 } from "lucide-react";
-import { Fragment, useId, useMemo, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 
 import { Segmented } from "@/components/analytics-dashboard/ui";
 import { Modal } from "@/components/modal";
@@ -37,15 +38,30 @@ import { useNow } from "@/lib/use-now";
 
 const SHOWN = ["all", "failures", "moves"] as const;
 type Shown = (typeof SHOWN)[number];
-const DEFAULTS = { show: "all" as Shown };
+/** How far back conversations go, in hours: the last hour, or as long as the hub remembers them. */
+const SINCE = [1, 24] as const;
+type Since = (typeof SINCE)[number];
+const DEFAULTS = { show: "all" as Shown, since: 1 as Since };
+
+type Search = {
+  show: Shown;
+  since: Since;
+  /** A conversation to bring into view, when arriving from a link to it. */
+  focus?: string;
+};
 
 export const Route = createFileRoute("/activity")({
-  validateSearch: (search: Record<string, unknown>): { show: Shown } => ({
+  validateSearch: (search: Record<string, unknown>): Search => ({
     show: SHOWN.find((value) => value === search["show"]) ?? DEFAULTS.show,
+    since: SINCE.find((value) => value === Number(search["since"])) ?? DEFAULTS.since,
+    ...(typeof search["focus"] === "string" && search["focus"] ? { focus: search["focus"] } : {}),
   }),
   search: { middlewares: [stripSearchParams(DEFAULTS)] },
   component: ActivityPage,
 });
+
+/** How many conversations are listed before the rest are asked for. */
+const FIRST_GROUPS = 12;
 
 /** The key the short calls unfold under; no session id is empty. */
 const SHORT = "";
@@ -81,12 +97,13 @@ function ActivityPage() {
   const id = useId();
   const client = useQueryClient();
   const navigate = Route.useNavigate();
-  const { show } = Route.useSearch();
-  const activity = useQuery(activityQuery);
+  const { show, since, focus } = Route.useSearch();
+  const activity = useQuery(activityQuery(since * 60));
   const quota = useQuery(quotaQuery);
   const credentials = useQuery(credentialsQuery);
   const [moving, setMoving] = useState<LiveConversation | null>(null);
   const [all, setAll] = useState(false);
+  const [allGroups, setAllGroups] = useState(false);
   /** The conversations whose side conversations are shown. */
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const toggle = (key: string) =>
@@ -98,7 +115,7 @@ function ActivityPage() {
   const release = useMutation({
     mutationFn: (sessionId: string) => api.releaseConversation(sessionId),
     onSuccess: () => setMoving(null),
-    onSettled: () => client.invalidateQueries({ queryKey: activityQuery.queryKey }),
+    onSettled: () => client.invalidateQueries({ queryKey: ["activity"] }),
   });
 
   const labels = useMemo(() => {
@@ -120,6 +137,18 @@ function ActivityPage() {
   const { groups, short } = splitShort(groupConversations(conversations));
   const shortSum = addUp(short);
   const active = groups.filter((group) => now - group.lastAt <= ACTIVE_MS).length;
+  // A conversation arrived at by a link is brought into view, wherever it is folded.
+  const focusInShort = short.some((call) => call.session_id === focus);
+  const holdsFocus = (group: (typeof groups)[number]) =>
+    focus !== undefined && group.side.some((side) => side.session_id === focus);
+  const shownGroups = allGroups || focus ? groups : groups.slice(0, FIRST_GROUPS);
+  const span = since === 1 ? "hour" : "day";
+  useEffect(() => {
+    if (focus && activity.data)
+      document
+        .querySelector(`#conversation-${CSS.escape(focus)}`)
+        ?.scrollIntoView({ block: "center" });
+  }, [focus, activity.data]);
   const failures = problems.filter((problem) => problem.kind !== "moved");
   const listed =
     show === "all"
@@ -139,8 +168,8 @@ function ActivityPage() {
             !activity.data
               ? "What is running and what went wrong"
               : quiet
-                ? "Quiet for the last hour"
-                : `${active} active · ${groups.length} in the last hour${short.length > 0 ? ` · ${short.length} short` : ""}${open > 0 ? ` · ${open} failed today` : ""}`
+                ? `Quiet for the last ${span}`
+                : `${active} active · ${groups.length} in the last ${span}${short.length > 0 ? ` · ${short.length} short` : ""}${open > 0 ? ` · ${open} failed in 24h` : ""}`
           }
         />
 
@@ -155,13 +184,25 @@ function ActivityPage() {
               style={{ "--i": 2 } as CSSProperties}
               aria-labelledby={`${id}-live`}
             >
-              <h2
-                id={`${id}-live`}
-                className="flex items-baseline gap-2.5 text-[15px] font-semibold text-ink"
-              >
-                Conversations
-                <span className="text-[13px] font-normal text-ink-subtle">last hour</span>
-              </h2>
+              <div className="flex min-h-[34px] flex-wrap items-center justify-between gap-3">
+                <h2 id={`${id}-live`} className="text-[15px] font-semibold text-ink">
+                  Conversations
+                </h2>
+                <Segmented
+                  label="How far back"
+                  value={String(since)}
+                  onChange={(value) =>
+                    void navigate({
+                      search: (previous) => ({ ...previous, since: Number(value) as Since }),
+                      replace: true,
+                    })
+                  }
+                  options={[
+                    { id: "1", label: "1h" },
+                    { id: "24", label: "24h" },
+                  ]}
+                />
+              </div>
               {conversations.length === 0 ? (
                 <p className="mt-3 flex items-center gap-2.5 text-[13px] text-ink-muted">
                   <Moon aria-hidden size={15} className="text-ink-subtle" />
@@ -198,8 +239,8 @@ function ActivityPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {groups.map((group) => {
-                      const isOpen = unfolded.has(group.main.session_id);
+                    {shownGroups.map((group) => {
+                      const isOpen = unfolded.has(group.main.session_id) || holdsFocus(group);
                       return (
                         <Fragment key={group.main.session_id}>
                           <ConversationRow
@@ -209,6 +250,7 @@ function ActivityPage() {
                             now={now}
                             name={name}
                             side={group.side.length}
+                            highlighted={focus === group.main.session_id}
                             open={isOpen}
                             onToggle={() => toggle(group.main.session_id)}
                             fixed={fixedWhy(group.main, nextFor(group.main))}
@@ -226,6 +268,7 @@ function ActivityPage() {
                                 last={parseTime(side.last_at)}
                                 now={now}
                                 name={name}
+                                highlighted={focus === side.session_id}
                                 child
                               />
                             ))}
@@ -239,10 +282,10 @@ function ActivityPage() {
                           total={shortSum.total}
                           last={shortSum.lastAt}
                           now={now}
-                          open={unfolded.has(SHORT)}
+                          open={unfolded.has(SHORT) || focusInShort}
                           onToggle={() => toggle(SHORT)}
                         />
-                        {unfolded.has(SHORT) &&
+                        {(unfolded.has(SHORT) || focusInShort) &&
                           short.map((call) => (
                             <ConversationRow
                               key={call.session_id}
@@ -251,6 +294,7 @@ function ActivityPage() {
                               last={parseTime(call.last_at)}
                               now={now}
                               name={name}
+                              highlighted={focus === call.session_id}
                               child
                               brand
                             />
@@ -259,6 +303,11 @@ function ActivityPage() {
                     )}
                   </tbody>
                 </table>
+              )}
+              {shownGroups.length < groups.length && (
+                <button type="button" className="link-more mt-3" onClick={() => setAllGroups(true)}>
+                  Show all {groups.length}
+                </button>
               )}
             </section>
 
@@ -280,7 +329,12 @@ function ActivityPage() {
                   <Segmented
                     label="Which problems to list"
                     value={show}
-                    onChange={(value) => void navigate({ search: { show: value }, replace: true })}
+                    onChange={(value) =>
+                      void navigate({
+                        search: (previous) => ({ ...previous, show: value }),
+                        replace: true,
+                      })
+                    }
                     options={[
                       { id: "all", label: "All" },
                       { id: "failures", label: "Failures" },
@@ -333,6 +387,26 @@ function ActivityPage() {
   );
 }
 
+/** An account's name, as a way to its row on the Accounts page. */
+function AccountLink({
+  authIndex,
+  name,
+}: {
+  authIndex: string;
+  name: (authIndex: string) => string;
+}) {
+  if (!authIndex) return <span className="truncate">{name(authIndex)}</span>;
+  return (
+    <Link
+      to="/accounts"
+      search={{ focus: authIndex }}
+      className="truncate text-inherit no-underline outline-none hover:text-ink hover:underline focus-visible:text-ink focus-visible:underline"
+    >
+      {name(authIndex)}
+    </Link>
+  );
+}
+
 function ConversationRow({
   conversation,
   total,
@@ -344,6 +418,7 @@ function ConversationRow({
   onToggle,
   child = false,
   brand = false,
+  highlighted = false,
   fixed = "",
   onMove,
 }: {
@@ -362,6 +437,8 @@ function ConversationRow({
   child?: boolean;
   /** Show the provider's mark on a child row: short calls are from several providers. */
   brand?: boolean;
+  /** The conversation a link pointed at. */
+  highlighted?: boolean;
   /** Why it cannot be moved; empty when it can. */
   fixed?: string;
   onMove?: () => void;
@@ -372,8 +449,11 @@ function ConversationRow({
     conversation.bound_auth_index &&
     conversation.bound_auth_index !== conversation.auth_index;
   return (
-    <tr className="border-b border-line last:border-b-0">
-      <td className={`pr-4 ${child ? "py-2 pl-[30px]" : "py-3"}`}>
+    <tr
+      id={`conversation-${conversation.session_id}`}
+      className={`border-b border-line last:border-b-0 ${highlighted ? "bg-fill" : ""}`}
+    >
+      <td className={`pr-4 ${child ? "py-2 pl-[30px]" : "py-3"} ${highlighted ? "pl-3" : ""}`}>
         <div className="flex items-center gap-3">
           {child && brand ? (
             <BrandIcon provider={conversation.provider} size={14} />
@@ -408,6 +488,15 @@ function ConversationRow({
                   </button>
                 </Tip>
               )}
+              {conversation.verdict === "rewriting" && (
+                <Pill
+                  tone="warning"
+                  icon={<RefreshCcw aria-hidden size={11} />}
+                  tip="It keeps writing its prompt to cache instead of reading it back, on the same account and without long pauses. Caching is not holding for it."
+                >
+                  Rewriting
+                </Pill>
+              )}
               {conversation.moves > 0 && (
                 <Pill
                   tone="neutral"
@@ -419,7 +508,7 @@ function ConversationRow({
               )}
             </p>
             <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-subtle">
-              <span className="truncate">{name(conversation.auth_index)}</span>
+              <AccountLink authIndex={conversation.auth_index} name={name} />
               {elsewhere && (
                 <Tip
                   text="Its next request goes to this account."
@@ -589,11 +678,11 @@ function ProblemRow({
           <BrandIcon provider={problem.provider} size={12} className="shrink-0" />
           {moved && problem.from_auth_index && (
             <>
-              <span className="truncate">{name(problem.from_auth_index)}</span>
+              <AccountLink authIndex={problem.from_auth_index} name={name} />
               <ArrowRight aria-hidden size={12} className="shrink-0" />
             </>
           )}
-          <span className="truncate">{name(problem.auth_index)}</span>
+          <AccountLink authIndex={problem.auth_index} name={name} />
           {problem.model && (
             <span className="truncate max-sm:hidden">
               <span aria-hidden>· </span>

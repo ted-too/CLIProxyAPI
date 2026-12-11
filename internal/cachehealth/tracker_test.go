@@ -98,6 +98,10 @@ func TestRepeatedUnexplainedColdTurnsRaiseAWarning(t *testing.T) {
 	if conv.Verdict != VerdictRewriting || conv.Cold.Unexplained != 3 {
 		t.Fatalf("conversation %+v", conv)
 	}
+	// The live list gives the same verdict as the report.
+	if live := tracker.Live(start.Add(5*time.Minute), time.Hour); len(live) != 1 || live[0].Verdict != VerdictRewriting || live[0].Cold.Unexplained != 3 {
+		t.Fatalf("live %+v", live)
+	}
 	if len(report.Findings) != 1 || report.Findings[0].Code != "cache_rewriting" || report.Findings[0].SessionID != "s1" || report.Findings[0].Severity != "warning" {
 		t.Fatalf("findings %+v", report.Findings)
 	}

@@ -25,17 +25,18 @@ import {
 
 import { Segmented } from "@/components/analytics-dashboard/ui";
 
-import { LimitsTable, type LimitsRow } from "@/components/limits";
+import { limitName } from "@/components/limits";
 import { Modal } from "@/components/modal";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { BrandIcon, Empty, Pill, SmallButton, Tip } from "@/components/ui";
+import { BrandIcon, Empty, Pill, SmallButton, Tip, providerColor } from "@/components/ui";
 import { api } from "@/lib/api";
-import { compact, maskLabel, providerName } from "@/lib/format";
+import { compact, maskLabel, parseTime, percent, providerName, shortWhen } from "@/lib/format";
+import { tightestWindow } from "@/lib/pool";
 import { credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
-import type { Credential, QuotaAccount } from "@/lib/types";
+import type { Credential, QuotaAccount, QuotaWindow } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 
 type Search = { focus?: string };
@@ -102,32 +103,37 @@ function AccountsPage() {
   const managed = files.find((file) => file.auth_index === managing);
   const providers = [...new Set(files.map((file) => file.provider ?? "unknown"))].toSorted();
 
-  const rowFor = (credential: Credential): LimitsRow => {
+  const rowFor = (credential: Credential, provider: string) => {
     const reading = readings.get(credential.auth_index);
     const resting = (credential.cooldowns ?? []).length > 0 || credential.quota_blocked === true;
-    const requests = (credential.success ?? 0) + (credential.failed ?? 0);
     const label = maskLabel(labelOf(credential), showEmails);
-    return {
-      key: credential.id,
-      id: `account-${credential.auth_index}`,
-      highlighted: focus === credential.auth_index,
-      windows: reading?.windows ?? [],
-      note: reading?.action?.message ?? reading?.error ?? "No limits read yet.",
-      lead: (
-        <div className="min-w-0 pl-2">
+    const failed = credential.failed ?? 0;
+    return (
+      <li
+        key={credential.id}
+        id={`account-${credential.auth_index}`}
+        className={`flex scroll-mt-6 flex-wrap items-center gap-x-6 gap-y-2 py-3.5 ${
+          focus === credential.auth_index ? "-mx-3 rounded-xl bg-fill px-3" : ""
+        }`}
+      >
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="truncate text-sm font-medium text-ink">{label}</span>
             <State credential={credential} resting={resting} reading={reading} />
           </div>
           <p className="mt-1 truncate text-xs text-ink-subtle">
-            {reading && `${reading.size ?? 1}× · `}
-            {requests.toLocaleString()} req
-            {(credential.failed ?? 0) > 0 && ` · ${credential.failed} failed`}
+            {reading ? `${reading.size ?? 1}×` : "Not read yet"}
+            {failed > 0 && ` · ${failed.toLocaleString()} failed`}
           </p>
         </div>
-      ),
-      trail: (
-        <>
+        {/* The limits themselves are on Quota. Here, only the one that will stop the account first. */}
+        <Tightest
+          windows={reading?.windows ?? []}
+          note={reading?.action?.message ?? reading?.error ?? ""}
+          provider={provider}
+          now={now}
+        />
+        <div className="flex shrink-0 items-center justify-end gap-2">
           {reading?.action?.url && <SmallButton href={reading.action.url}>Open Google</SmallButton>}
           <SmallButton
             aria-label={`Manage ${label}`}
@@ -139,9 +145,9 @@ function AccountsPage() {
           >
             Manage
           </SmallButton>
-        </>
-      ),
-    };
+        </div>
+      </li>
+    );
   };
 
   return (
@@ -149,11 +155,7 @@ function AccountsPage() {
       <div className="page-content">
         <PageHeader
           title="Accounts"
-          sub={
-            credentials.data
-              ? `${files.length} accounts · request counts since the hub last started`
-              : "Accounts signed in to the hub"
-          }
+          sub={credentials.data ? `${files.length} accounts` : "Accounts signed in to the hub"}
           actions={
             <button
               type="button"
@@ -191,7 +193,7 @@ function AccountsPage() {
               style={{ "--i": 2 + index } as CSSProperties}
               aria-labelledby={`${id}-${provider}`}
             >
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <h2
                   id={`${id}-${provider}`}
                   className="flex items-center gap-2.5 text-[15px] font-semibold text-ink"
@@ -203,15 +205,12 @@ function AccountsPage() {
                   </span>
                 </h2>
                 <Link to="/" search={{ provider }} className="link-more no-underline">
-                  View quota
+                  Limits
                 </Link>
               </div>
-              <LimitsTable
-                provider={provider}
-                rows={group.map(rowFor)}
-                now={now}
-                heading="Account"
-              />
+              <ul className="divide-y divide-line border-t border-line">
+                {group.map((credential) => rowFor(credential, provider))}
+              </ul>
             </section>
           );
         })}
@@ -514,6 +513,62 @@ function ManageAccount({
         </p>
       )}
     </Modal>
+  );
+}
+
+/** An account's tightest limit in one line: how much is left, which limit, and when it refills. */
+function Tightest({
+  windows,
+  note,
+  provider,
+  now,
+}: {
+  windows: QuotaWindow[];
+  /** What to say when there are no limits to show. */
+  note: string;
+  provider: string;
+  now: number;
+}) {
+  const found = tightestWindow(windows, now);
+  if (!found) {
+    return <p className="w-[300px] max-w-full truncate text-xs text-ink-subtle">{note}</p>;
+  }
+  const { window, left } = found;
+  const reset = parseTime(window.resets_at);
+  const empty = left <= 0;
+  const tight = !empty && left <= (window.reserve_percent ?? 0);
+  const tone = empty ? "text-critical" : tight ? "text-warning" : "";
+  return (
+    <Tip
+      text="The limit that will stop this account first. Every limit is on the Quota page."
+      className="w-[300px] max-w-full flex-col gap-1.5"
+    >
+      <span className="flex items-baseline gap-2 text-xs">
+        <span className={`text-[13px] font-medium tabular-nums ${tone || "text-ink"}`}>
+          {empty ? "Used up" : `${percent(left, 0)} left`}
+        </span>
+        <span className="truncate text-ink-subtle">
+          {limitName(window, provider)}
+          {reset !== null && reset > now && left < 100 && ` · ${shortWhen(reset, now)}`}
+        </span>
+      </span>
+      <span
+        role="meter"
+        aria-label={`${limitName(window, provider)} limit, percent left`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(left)}
+        className={`relative h-1.5 w-full rounded-full ${tone}`}
+        style={tone ? undefined : { color: providerColor(provider) }}
+      >
+        <span aria-hidden className="absolute inset-0 rounded-full bg-current opacity-15" />
+        <span
+          aria-hidden
+          className="absolute inset-y-0 left-0 rounded-full bg-current"
+          style={{ width: `${left}%` }}
+        />
+      </span>
+    </Tip>
   );
 }
 

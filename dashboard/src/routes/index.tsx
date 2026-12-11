@@ -137,7 +137,7 @@ function QuotaPage() {
           title="Quota"
           sub={
             report
-              ? `${report.accounts.length} accounts · ${report.strategy}${lastRead > 0 ? ` · read ${ago(lastRead, now) === "now" ? "just now" : `${ago(lastRead, now)} ago`}` : ""}`
+              ? `${report.accounts.length} accounts${lastRead > 0 ? ` · read ${ago(lastRead, now) === "now" ? "just now" : `${ago(lastRead, now)} ago`}` : ""}`
               : "Weekly allowance across your accounts"
           }
           actions={

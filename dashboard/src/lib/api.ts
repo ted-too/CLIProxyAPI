@@ -103,15 +103,17 @@ export const api = {
     request<QuotaHistory>(`/routing/quota/history?days=${days}`).then(tidyHistory),
   cache: (days: number) =>
     request<CacheReport>(`/observability/cache?days=${days}&limit=100`).then(tidyCache),
-  /** Conversations of the last hour and problems of the last day. Asks no provider. */
-  activity: () =>
-    request<ActivityReport>("/observability/activity?minutes=60&hours=24").then((report) => ({
-      ...report,
-      conversations: report.conversations ?? [],
-      // A request its client gave up on is not a problem. The hub stopped
-      // listing those; this drops the ones it stored before it did.
-      problems: (report.problems ?? []).filter((problem) => problem.status !== 499),
-    })),
+  /** Conversations of the last so many minutes and problems of the last day. Asks no provider. */
+  activity: (minutes: number) =>
+    request<ActivityReport>(`/observability/activity?minutes=${minutes}&hours=24`).then(
+      (report) => ({
+        ...report,
+        conversations: report.conversations ?? [],
+        // A request its client gave up on is not a problem. The hub stopped
+        // listing those; this drops the ones it stored before it did.
+        problems: (report.problems ?? []).filter((problem) => problem.status !== 499),
+      }),
+    ),
   /** Lets a conversation go from its account, so its next request is routed afresh. */
   releaseConversation: (sessionId: string) =>
     request<unknown>("/routing/conversations/release", {
