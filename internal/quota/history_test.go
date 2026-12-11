@@ -299,7 +299,7 @@ func TestReserveBorrowsPaceFromASiblingScaledByPlanSize(t *testing.T) {
 	now := testNow.Add(25 * time.Minute)
 	// 82% used is inside a 20% reserve but would not be inside the 5% floor.
 	tight := feed(tracker, "small", testNow, 26, 82, week)
-	if out := outlookFor(tight, "m", now.Add(time.Minute)); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
+	if out := outlookFor(tight, "m", false, now.Add(time.Minute)); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
 		t.Fatalf("small plan near its borrowed reserve %+v", out)
 	}
 

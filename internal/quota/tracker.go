@@ -54,28 +54,45 @@ type Tracker struct {
 	history      map[string]dayHistory
 	historyLast  map[string]HistoryPoint
 	historyDirty map[string]bool
-	ctx          context.Context
-	creds        Credentials
-	cfg          func() *config.Config
-	now          func() time.Time
-	startOnce    sync.Once
+	// models holds the model list each credential reported; see models.go.
+	models          map[string]modelList
+	modelsAttempted map[string]time.Time
+	onModels        func(provider string)
+	// peers maps every enabled credential to its provider.
+	peers map[string]string
+	// live, mix, serves and release back the hold for work only one account
+	// can do; see hold.go.
+	live      map[string]map[string]map[string]time.Time
+	mix       map[string]*workMix
+	serves    func(authID, model string) bool
+	release   func(sessionID string)
+	ctx       context.Context
+	creds     Credentials
+	cfg       func() *config.Config
+	now       func() time.Time
+	startOnce sync.Once
 }
 
 // NewTracker builds a tracker with the given sources.
 func NewTracker(sources ...Source) *Tracker {
 	t := &Tracker{
-		snapshots:    make(map[string]Snapshot),
-		sources:      make(map[string]Source),
-		inflight:     make(map[string]bool),
-		attempted:    make(map[string]time.Time),
-		burn:         make(map[string]*burnState),
-		sizes:        make(map[string]float64),
-		measures:     make(map[string]*measure),
-		history:      make(map[string]dayHistory),
-		historyLast:  make(map[string]HistoryPoint),
-		historyDirty: make(map[string]bool),
-		ctx:          context.Background(),
-		now:          time.Now,
+		snapshots:       make(map[string]Snapshot),
+		sources:         make(map[string]Source),
+		inflight:        make(map[string]bool),
+		attempted:       make(map[string]time.Time),
+		burn:            make(map[string]*burnState),
+		sizes:           make(map[string]float64),
+		measures:        make(map[string]*measure),
+		history:         make(map[string]dayHistory),
+		historyLast:     make(map[string]HistoryPoint),
+		historyDirty:    make(map[string]bool),
+		models:          make(map[string]modelList),
+		modelsAttempted: make(map[string]time.Time),
+		peers:           make(map[string]string),
+		live:            make(map[string]map[string]map[string]time.Time),
+		mix:             make(map[string]*workMix),
+		ctx:             context.Background(),
+		now:             time.Now,
 	}
 	for _, source := range sources {
 		if source != nil {
@@ -113,8 +130,12 @@ func (t *Tracker) Start(ctx context.Context) {
 		creds := t.creds
 		t.mu.RUnlock()
 		if creds != nil {
-			t.restore(ctx, creds.List())
+			auths := creds.List()
+			t.notePeers(auths)
+			t.restore(ctx, auths)
+			t.restoreModels(ctx, auths)
 		}
+		t.restoreHold(ctx)
 		t.restoreSizes(ctx)
 		t.startHistory(ctx)
 		first := make(chan struct{})
@@ -157,7 +178,9 @@ func (t *Tracker) refreshAll(ctx context.Context, wait, onlyDue bool) {
 	}
 	live := make(map[string]struct{})
 	var wg sync.WaitGroup
-	for _, auth := range creds.List() {
+	auths := creds.List()
+	t.notePeers(auths)
+	for _, auth := range auths {
 		if auth == nil || auth.Disabled || auth.Status == coreauth.StatusDisabled {
 			continue
 		}
@@ -167,6 +190,13 @@ func (t *Tracker) refreshAll(ctx context.Context, wait, onlyDue bool) {
 		}
 		live[auth.ID] = struct{}{}
 		if !t.begin(auth, onlyDue) {
+			// Its limits are fresh enough, but its model list may not be:
+			// a list is kept far longer than a quota reading.
+			wg.Add(1)
+			go func(auth *coreauth.Auth, source Source) {
+				defer wg.Done()
+				t.refreshModels(ctx, creds, source, auth)
+			}(auth, source)
 			continue
 		}
 		wg.Add(1)
@@ -250,6 +280,7 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 
 	windows, resets, plan, errFetch := source.Fetch(ctx, creds, auth, cfg)
 	now := t.now().UTC()
+	t.refreshModels(ctx, creds, source, auth)
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -326,6 +357,7 @@ func (t *Tracker) Snapshots() []Snapshot {
 	out := make([]Snapshot, 0, len(ids))
 	for _, id := range ids {
 		if snapshot, ok := t.view(auths[id], id, now); ok {
+			snapshot.Models, snapshot.ExclusiveModels = t.modelsOf(id)
 			out = append(out, snapshot)
 		}
 	}
@@ -353,13 +385,14 @@ func (t *Tracker) ResetOutlook(auth *coreauth.Auth, model string, now time.Time)
 	if !ok {
 		return coreauth.ResetOutlook{Basis: coreauth.ResetBasisUnknown}
 	}
-	return outlookFor(snapshot, model, now)
+	return outlookFor(snapshot, model, t.servedElsewhere(auth.ID, model), now)
 }
 
 // outlookFor is the whole routing rule: the earliest moment unused quota for
 // the model would be lost, whether to a window reset or to a banked reset
-// expiring unredeemed.
-func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOutlook {
+// expiring unredeemed. elsewhere says another credential can serve the
+// model: only then does a share held for exclusive work keep it out.
+func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) coreauth.ResetOutlook {
 	if snapshot.CheckedAt.IsZero() || now.Sub(snapshot.CheckedAt) > maxDeadlineAge {
 		return coreauth.ResetOutlook{Basis: coreauth.ResetBasisUnknown}
 	}
@@ -383,7 +416,8 @@ func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOu
 			out.Secondary = at
 		}
 	}
-	nearLimit := ""
+	nearLimit, held := "", ""
+	var heldUntil time.Time
 	for _, w := range snapshot.Windows {
 		if !w.AppliesTo(model) {
 			continue
@@ -411,6 +445,14 @@ func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOu
 			if nearLimit == "" && w.UsedPercent >= 100-reserve {
 				nearLimit = w.ID
 			}
+			// What is left of this window is kept for conversations no other
+			// account can take; this model can go to one that can.
+			if elsewhere && held == "" && w.Hold != nil && w.UsedPercent >= 100-w.Hold.Percent {
+				held, heldUntil = w.ID, w.Hold.Until
+				if w.ResetsAt != nil && w.ResetsAt.Before(heldUntil) {
+					heldUntil = *w.ResetsAt
+				}
+			}
 		}
 		if w.Kind == KindSession {
 			// A session window refills on its own within hours; nothing is lost.
@@ -419,6 +461,9 @@ func outlookFor(snapshot Snapshot, model string, now time.Time) coreauth.ResetOu
 		if w.ResetsAt != nil {
 			consider(w.ResetsAt.Truncate(time.Second), coreauth.ResetBasisWindowReset, w.ID)
 		}
+	}
+	if held != "" {
+		return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisHeld, BasisID: held, RetryAt: heldUntil}
 	}
 	if nearLimit != "" {
 		return coreauth.ResetOutlook{Known: true, Blocked: true, Basis: coreauth.ResetBasisNearLimit, BasisID: nearLimit}

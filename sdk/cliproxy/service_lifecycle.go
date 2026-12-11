@@ -119,6 +119,7 @@ func (s *Service) Run(ctx context.Context) error {
 			defer s.cfgMu.RUnlock()
 			return s.cfg
 		})
+		s.bindQuotaRouting()
 		quota.Default().Start(ctx)
 		// Cache tallies are restored from, and periodically written to, the KV store.
 		cachehealth.Default().Start(ctx)

@@ -360,6 +360,8 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 		models = appendDistinctModels(models, s.copilotPublicPluginModels(a, staticModels))
 		staticModels = nil
 	}
+	// Homelab: follow the model list the account itself reports.
+	models = applyAccountModels(a, models)
 	models = applyExcludedModels(models, excluded)
 	models = applyOAuthModelAliasForAuth(cfg, provider, authKind, a.Attributes, models)
 	if ctx.Err() != nil {

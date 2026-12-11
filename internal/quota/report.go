@@ -123,10 +123,17 @@ func (t *Tracker) CachedReport(model string, now time.Time) Report {
 	}
 	for _, provider := range providers {
 		group := byProvider[provider]
-		report.Routing = append(report.Routing, ProviderRouting{Provider: provider, Order: rank(group, model, now)})
+		elsewhere := func(s Snapshot, name string) bool { return t.servedElsewhere(s.AuthID, name) }
+		if model == "" {
+			// A family is a name fragment, not a model the registry knows. It
+			// stands for work that can go elsewhere unless it names the very
+			// models a share is being held for.
+			elsewhere = func(s Snapshot, fragment string) bool { return !holdNames(s, fragment) }
+		}
+		report.Routing = append(report.Routing, ProviderRouting{Provider: provider, Order: rank(t.serving(group, model), model, elsewhere, now)})
 		if model == "" {
 			for _, family := range modelFamilies(group) {
-				report.Routing = append(report.Routing, ProviderRouting{Provider: provider, Models: family, Order: rank(group, family[0], now)})
+				report.Routing = append(report.Routing, ProviderRouting{Provider: provider, Models: family, Order: rank(group, family[0], elsewhere, now)})
 			}
 		}
 		for _, snapshot := range group {
@@ -176,10 +183,53 @@ func modelFamilies(group []Snapshot) [][]string {
 	return out
 }
 
+// serving narrows a provider's accounts to those that can serve the model,
+// so the order shown for a model only some accounts have lists only them.
+// With no model, or when nobody is known to serve it, every account stays.
+func (t *Tracker) serving(group []Snapshot, model string) []Snapshot {
+	model = baseModel(model)
+	t.mu.RLock()
+	serves := t.serves
+	t.mu.RUnlock()
+	if model == "" || serves == nil {
+		return group
+	}
+	var out []Snapshot
+	for _, snapshot := range group {
+		if serves(snapshot.AuthID, model) {
+			out = append(out, snapshot)
+		}
+	}
+	if len(out) == 0 {
+		return group
+	}
+	return out
+}
+
+// holdNames reports whether a model-name fragment names a model the
+// snapshot is holding a share for.
+func holdNames(snapshot Snapshot, fragment string) bool {
+	if fragment == "" {
+		return false
+	}
+	for _, w := range snapshot.Windows {
+		if w.Hold == nil {
+			continue
+		}
+		for _, model := range w.Hold.Models {
+			if strings.Contains(model, fragment) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // rank mirrors SoonestResetSelector: dated accounts by deadline, then
 // accounts with nothing at stake or no data, then those near a limit, then
-// exhausted ones.
-func rank(group []Snapshot, model string, now time.Time) []RankedAccount {
+// exhausted ones, then those keeping what they have left for work only they
+// can serve. elsewhere says whether another credential can serve the model.
+func rank(group []Snapshot, model string, elsewhere func(Snapshot, string) bool, now time.Time) []RankedAccount {
 	type entry struct {
 		account RankedAccount
 		class   int
@@ -187,9 +237,11 @@ func rank(group []Snapshot, model string, now time.Time) []RankedAccount {
 	}
 	entries := make([]entry, 0, len(group))
 	for _, snapshot := range group {
-		outlook := outlookFor(snapshot, model, now)
+		outlook := outlookFor(snapshot, model, elsewhere(snapshot, model), now)
 		e := entry{account: RankedAccount{AuthIndex: snapshot.AuthIndex, Label: snapshot.Label, Basis: outlook.Basis, BasisID: outlook.BasisID, Blocked: outlook.Blocked}, class: 1}
 		switch {
+		case outlook.Known && outlook.Blocked && outlook.Basis == coreauth.ResetBasisHeld:
+			e.class = 4
 		case outlook.Known && outlook.Blocked && outlook.Basis == coreauth.ResetBasisNearLimit:
 			e.class = 2
 		case outlook.Known && outlook.Blocked:

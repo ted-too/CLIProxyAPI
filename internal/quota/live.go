@@ -116,6 +116,7 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 	}
 	windows := make([]Window, len(snapshot.Windows))
 	copy(windows, snapshot.Windows)
+	held := t.heldWorkLocked(authID, now)
 	for i := range windows {
 		w := &windows[i]
 		key := authID + "|" + w.ID
@@ -136,6 +137,7 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 		}
 		w.BurnPercentPerMinute = math.Round(pace*10000) / 10000
 		w.ReservePercent = math.Round(reserveFor(w.Kind, pace)*10) / 10
+		w.Hold = held.holdOn(*w, pace)
 	}
 	snapshot.Windows = windows
 	snapshot.Size = t.sizeLocked(authID)

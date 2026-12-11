@@ -88,6 +88,71 @@ covers, and every routing decision uses only the windows for the model being
 requested, so a credential out of Gemini quota still serves Claude requests
 and the other way round.
 
+### Per-account models
+
+Accounts of one provider do not all have the same models. A provider can give
+a model to some accounts only, as Anthropic does with Mythos. The hub asks
+each account which models it has and registers models per credential from the
+answer:
+
+- A model the account lists and the built-in catalogue lacks is added, with
+  the context size, output limit and reasoning levels the provider reported.
+- A catalogue model the account does not list is dropped for that credential
+  when another account of the same provider lists it.
+- A catalogue model no account lists stays as it was, and so does a
+  credential that has not reported.
+
+A request for a model one account has then has one candidate, under every
+routing strategy. Nothing is configured, and nothing reads a plan name.
+
+A provider joins by implementing `quota.ModelLister` on its source. Claude
+has one (`GET /v1/models` with the account's token). The hub reads the list
+with a quota read, at most once per 6 hours per credential, and keeps it in
+the KV store for 30 days, so a restart knows it without asking. A failed read
+is tried again no sooner than the next quota read. When a list changes, or an
+account is paused or removed, the hub registers the provider's credentials
+again.
+
+Code: `internal/quota/models.go`, `sdk/cliproxy/account_models.go`.
+
+### Hold for work only one account can do
+
+A model only one account can serve has nowhere else to go when that account
+runs out. While a conversation on such a model is live, the account keeps a
+share of every limit that model draws on. A conversation is live for 30
+minutes after its last request.
+
+The share is room for one hour of the exclusive work at its recent pace. The
+hub takes the window's measured pace and multiplies it by the part of the
+account's recent tokens that went to exclusive models. The share is between
+10% and 50% of a session window and between 3% and 15% of a weekly one.
+
+Once less than the share is left, the account is `held` for every model
+another credential can serve:
+
+- New sessions for those models go to another account. A held account ranks
+  after accounts inside their ordinary reserve and after exhausted ones.
+- A conversation bound to the held account is let go when its request
+  finishes, as the release endpoint does, so its next request lands on
+  another account and sends its prompt uncached once. Antigravity
+  conversations stay where they are.
+- When every other account is out, the hub refuses those models with a 429
+  and a `Retry-After`, and the exclusive conversations keep the share.
+  `refuseWhenOnlyHeld` in `selector_soonest_reset.go` turns the refusal off,
+  and the held share then goes to whoever asks.
+
+Requests for the exclusive models are never held back, and neither is a model
+no other credential is known to serve. "Only one account" is read from the
+model registry at the time of each request, so the hold ends when a second
+account gains the model. Live conversations survive a restart through the KV
+store.
+
+A conversation counts once it has finished a request that carried a session
+ID. A first request still running, and requests with no session, hold
+nothing.
+
+Code: `internal/quota/hold.go`.
+
 ### `soonest-reset` routing strategy
 
 ```yaml
@@ -100,7 +165,8 @@ New sessions go to the credential whose unused quota would be lost soonest:
 the earliest weekly window reset for the requested model, or a banked reset
 expiring unredeemed if that comes first. Ties fall back to the next deadline.
 Credentials without data are rotated evenly. Those inside a reserve come
-after everything with room, and exhausted ones last.
+after everything with room, then exhausted ones, and last those holding what
+they have left for work only they can serve (above).
 
 It runs as the session-affinity fallback, so bound sessions keep their
 credential. After a restart, when bindings are gone, a session seen within
@@ -165,7 +231,9 @@ replace it.
   conversations whose cache is not holding, each linking to its row on
   Activity.
 - **Accounts**: state of each credential with its tightest limit, plan size,
-  pause and resume, sign-in and removal. Every limit is on Quota.
+  the models only it has, pause and resume, sign-in and removal. Every limit
+  is on Quota, where an account keeping a share for exclusive work shows
+  "Holding", or "Held" once it is inside that share.
 
 Each kind of data has one home: limits on Quota, conversations on Activity,
 cache totals on Cache, account state on Accounts. Other pages show a summary
@@ -205,13 +273,15 @@ Query: `model` (return only the order this model gets), `refresh`:
 | `strategy` | Active routing strategy. |
 | `min_refresh_interval_seconds` | Shortest gap between two reads of one credential. |
 | `accounts[]` | `auth_index`, `provider`, `label`, `plan`, `checked_at` (last full read), `usage_at` (last usage figures), `error`. |
-| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `used_percent`, `resets_at`, `burn_percent_per_minute` (measured, omitted while zero), `reserve_percent`. |
+| `accounts[].models`, `accounts[].exclusive_models` | The model IDs the account reports, and those among them no other credential can serve. Absent for providers that cannot list models. |
+| `accounts[].windows[]` | `id`, `kind`, `label`, `models`, `except_models`, `used_percent`, `resets_at`, `burn_percent_per_minute` (measured, omitted while zero), `reserve_percent`, and `hold` while a share is kept for exclusive work: `percent`, `models`, `conversations`, `until`. |
 | `accounts[].banked_resets[]` | `id`, `label`, `clears` (window IDs), `count`, `expires_at`, `usable`, `requires_limit`, `unavailable_reason`. |
 | `routing[]` | One entry per `provider` and model family: `models` (name fragments the order applies to; absent means every model no other entry of the provider names) and `order[]` of `rank`, `auth_index`, `label`, `deadline`, `basis`, `basis_id`, `blocked`. |
 | `recommendations[]` | One per banked reset: `action`, `reason`, `message`, `urgency`, `expires_at`, `redeem_by`, `refills[]`. |
 
 `basis` is one of `window_reset`, `banked_reset_expiry`, `no_deadline`,
-`exhausted`, `near_limit`, `unknown`.
+`exhausted`, `near_limit`, `held`, `unknown`. With `model` set, `order[]`
+lists only the accounts that can serve that model.
 
 `action` is one of `redeem_now` (a limit is used up on every account of the
 provider), `redeem_before_expiry`, `let_expire` (nothing to refill) or `hold`.
@@ -325,4 +395,5 @@ The fork touches few upstream files: route registration
 (`internal/api/server_routes.go`, `server_management_v8.go`), strategy names
 (`sdk/cliproxy/service_config.go`, `management/config_basic.go`), service
 startup and KV shutdown (`sdk/cliproxy/service_lifecycle.go`, `kv_store.go`),
-log masking, and two small hooks on the Antigravity executor.
+one line in model registration (`sdk/cliproxy/service_models.go`), log
+masking, and two small hooks on the Antigravity executor.

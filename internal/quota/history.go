@@ -149,7 +149,12 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		t.countTokensLocked(auth.ID, record)
 		t.mu.Unlock()
 	}
+	t.notePeers(creds.List())
+	t.noteWork(auth, record)
 	t.view(auth, auth.ID, t.now())
+	if !record.Failed {
+		t.moveIfHeld(auth, record)
+	}
 	t.refreshIfDue(auth)
 }
 

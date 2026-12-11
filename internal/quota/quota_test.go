@@ -139,7 +139,7 @@ func session(used float64, resets string) Window {
 }
 
 func TestOutlookUsesEarliestWeeklyReset(t *testing.T) {
-	out := outlookFor(snapshot("a", []Window{session(10, "2026-12-10T17:00:00Z"), weekly(40, "2026-12-14T07:00:00Z")}), "claude-opus-5-5", testNow)
+	out := outlookFor(snapshot("a", []Window{session(10, "2026-12-10T17:00:00Z"), weekly(40, "2026-12-14T07:00:00Z")}), "claude-opus-5-5", false, testNow)
 	if !out.Known || out.Blocked || out.Basis != coreauth.ResetBasisWindowReset || !out.Deadline.Equal(*at("2026-12-14T07:00:00Z")) {
 		t.Fatalf("outlook %+v", out)
 	}
@@ -147,25 +147,25 @@ func TestOutlookUsesEarliestWeeklyReset(t *testing.T) {
 
 func TestOutlookBankedResetExpiryBeatsLaterWindowReset(t *testing.T) {
 	reset := BankedReset{ID: "r1", Count: 1, Usable: true, Clears: []string{"seven_day"}, ExpiresAt: at("2026-12-11T09:00:00Z")}
-	out := outlookFor(snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z")}, reset), "claude-opus-5-5", testNow)
+	out := outlookFor(snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z")}, reset), "claude-opus-5-5", false, testNow)
 	if out.Basis != coreauth.ResetBasisBankedExpiry || out.BasisID != "r1" || !out.Deadline.Equal(*at("2026-12-11T09:00:00Z")) {
 		t.Fatalf("outlook %+v", out)
 	}
 	// A reset expiring after the window resets does not move the deadline.
 	reset.ExpiresAt = at("2027-03-09T00:00:00Z")
-	out = outlookFor(snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z")}, reset), "claude-opus-5-5", testNow)
+	out = outlookFor(snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z")}, reset), "claude-opus-5-5", false, testNow)
 	if out.Basis != coreauth.ResetBasisWindowReset {
 		t.Fatalf("outlook %+v", out)
 	}
 	// A reset that does not refill this model's limits is ignored.
 	reset.ExpiresAt, reset.Clears = at("2026-12-11T09:00:00Z"), []string{"seven_day_overage_included"}
-	out = outlookFor(snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z")}, reset), "claude-opus-5-5", testNow)
+	out = outlookFor(snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z")}, reset), "claude-opus-5-5", false, testNow)
 	if out.Basis != coreauth.ResetBasisWindowReset {
 		t.Fatalf("outlook %+v", out)
 	}
 	// Spent resets are ignored.
 	reset.Clears, reset.Count = []string{"seven_day"}, 0
-	out = outlookFor(snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z")}, reset), "claude-opus-5-5", testNow)
+	out = outlookFor(snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z")}, reset), "claude-opus-5-5", false, testNow)
 	if out.Basis != coreauth.ResetBasisWindowReset {
 		t.Fatalf("outlook %+v", out)
 	}
@@ -174,20 +174,20 @@ func TestOutlookBankedResetExpiryBeatsLaterWindowReset(t *testing.T) {
 func TestOutlookScopedWindowOnlyCountsForItsModels(t *testing.T) {
 	scoped := Window{ID: "seven_day_overage_included", Kind: KindWeekly, Models: []string{"fable"}, UsedPercent: 100, ResetsAt: at("2026-12-14T07:00:00Z")}
 	s := snapshot("a", []Window{weekly(40, "2026-12-14T07:00:00Z"), scoped})
-	if out := outlookFor(s, "claude-fable-5-2", testNow); !out.Blocked || out.Basis != coreauth.ResetBasisExhausted {
+	if out := outlookFor(s, "claude-fable-5-2", false, testNow); !out.Blocked || out.Basis != coreauth.ResetBasisExhausted {
 		t.Fatalf("fable outlook %+v", out)
 	}
-	if out := outlookFor(s, "claude-opus-5-5", testNow); out.Blocked {
+	if out := outlookFor(s, "claude-opus-5-5", false, testNow); out.Blocked {
 		t.Fatalf("opus outlook %+v", out)
 	}
 }
 
 func TestOutlookBlockedStaleAndUnstarted(t *testing.T) {
-	if out := outlookFor(snapshot("a", []Window{session(96, "2026-12-10T17:00:00Z"), weekly(40, "2026-12-14T07:00:00Z")}), "m", testNow); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
+	if out := outlookFor(snapshot("a", []Window{session(96, "2026-12-10T17:00:00Z"), weekly(40, "2026-12-14T07:00:00Z")}), "m", false, testNow); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
 		t.Fatalf("near limit %+v", out)
 	}
 	// A session window whose reset time has passed is no longer binding.
-	if out := outlookFor(snapshot("a", []Window{session(100, "2026-12-10T13:00:00Z"), weekly(40, "2026-12-14T07:00:00Z")}), "m", testNow); out.Blocked {
+	if out := outlookFor(snapshot("a", []Window{session(100, "2026-12-10T13:00:00Z"), weekly(40, "2026-12-14T07:00:00Z")}), "m", false, testNow); out.Blocked {
 		t.Fatalf("rolled-over session %+v", out)
 	}
 	// A full window stays full until it resets, however old the reading: an
@@ -196,29 +196,29 @@ func TestOutlookBlockedStaleAndUnstarted(t *testing.T) {
 	stale := snapshot("a", []Window{session(40, "2026-12-10T17:00:00Z"), weekly(100, "2026-12-14T07:00:00Z")})
 	stale.CheckedAt = testNow.Add(-6 * time.Hour)
 	stale.UsageAt = stale.CheckedAt
-	if out := outlookFor(stale, "m", testNow); !out.Blocked || out.Basis != coreauth.ResetBasisExhausted || out.BasisID != "seven_day" {
+	if out := outlookFor(stale, "m", false, testNow); !out.Blocked || out.Basis != coreauth.ResetBasisExhausted || out.BasisID != "seven_day" {
 		t.Fatalf("stale full window %+v", out)
 	}
 	// Once that reset time passes the old reading is void.
-	if out := outlookFor(stale, "m", at("2026-12-14T07:00:01Z").UTC()); out.Blocked {
+	if out := outlookFor(stale, "m", false, at("2026-12-14T07:00:01Z").UTC()); out.Blocked {
 		t.Fatalf("full window after its reset %+v", out)
 	}
 	// With no reset time nothing bounds the claim, so only a fresh reading blocks.
 	unbounded := snapshot("a", []Window{{ID: "w", Kind: KindWeekly, UsedPercent: 100}})
-	if out := outlookFor(unbounded, "m", testNow); !out.Blocked {
+	if out := outlookFor(unbounded, "m", false, testNow); !out.Blocked {
 		t.Fatalf("fresh unbounded %+v", out)
 	}
 	unbounded.CheckedAt = testNow.Add(-staleAfter - time.Minute)
 	unbounded.UsageAt = unbounded.CheckedAt
-	if out := outlookFor(unbounded, "m", testNow); !out.Known || out.Blocked {
+	if out := outlookFor(unbounded, "m", false, testNow); !out.Known || out.Blocked {
 		t.Fatalf("stale unbounded %+v", out)
 	}
 	stale.CheckedAt = testNow.Add(-maxDeadlineAge - time.Minute)
-	if out := outlookFor(stale, "m", testNow); out.Known {
+	if out := outlookFor(stale, "m", false, testNow); out.Known {
 		t.Fatalf("too old %+v", out)
 	}
 	unstarted := snapshot("a", []Window{{ID: "3p-weekly", Kind: KindWeekly, UsedPercent: 0}})
-	if out := outlookFor(unstarted, "m", testNow); !out.Known || !out.Deadline.IsZero() || out.Basis != coreauth.ResetBasisNoDeadline {
+	if out := outlookFor(unstarted, "m", false, testNow); !out.Known || !out.Deadline.IsZero() || out.Basis != coreauth.ResetBasisNoDeadline {
 		t.Fatalf("unstarted %+v", out)
 	}
 }
@@ -478,7 +478,7 @@ func TestTiedBankedExpiryFallsBackToNextDeadline(t *testing.T) {
 	if order[0].Label != "b-sooner-week" || order[0].Basis != coreauth.ResetBasisBankedExpiry {
 		t.Fatalf("order %+v", order)
 	}
-	out := outlookFor(snapshot("x", []Window{weekly(45, "2026-12-14T07:00:00Z")}, shared()), "m", testNow)
+	out := outlookFor(snapshot("x", []Window{weekly(45, "2026-12-14T07:00:00Z")}, shared()), "m", false, testNow)
 	if !out.Deadline.Equal(*at("2026-12-10T22:00:00Z")) || !out.Secondary.Equal(*at("2026-12-14T07:00:00Z")) {
 		t.Fatalf("outlook %+v", out)
 	}
@@ -707,12 +707,12 @@ func TestReserveFollowsMeasuredPaceNotPlanName(t *testing.T) {
 	}
 	now := testNow.Add(15 * time.Minute)
 	// 70% used: the fast-filling account stops taking new sessions, the slow one does not.
-	if out := outlookFor(small, "m", now); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit || out.BasisID != "five_hour" {
+	if out := outlookFor(small, "m", false, now); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit || out.BasisID != "five_hour" {
 		t.Fatalf("small outlook %+v", out)
 	}
 	// The slow one reaches the same 70% at its own pace and still takes them.
 	large70 := feed(tracker, "large", testNow, 45, 70, week)
-	if out := outlookFor(large70, "m", testNow.Add(45*time.Minute)); out.Blocked {
+	if out := outlookFor(large70, "m", false, testNow.Add(45*time.Minute)); out.Blocked {
 		t.Fatalf("large outlook %+v", out)
 	}
 }
@@ -734,10 +734,10 @@ func TestWeeklyWindowKeepsAReserveToo(t *testing.T) {
 	if w, _ := idle.window("seven_day"); w.ReservePercent != minLongReservePercent {
 		t.Fatalf("idle weekly window %+v", w)
 	}
-	if out := outlookFor(idle, "m", testNow); out.Blocked || out.Basis != coreauth.ResetBasisWindowReset {
+	if out := outlookFor(idle, "m", false, testNow); out.Blocked || out.Basis != coreauth.ResetBasisWindowReset {
 		t.Fatalf("97%% used with a 2%% reserve %+v", out)
 	}
-	if out := outlookFor(weeklyOnly(tracker, "idle", 30, 98.5), "m", testNow.Add(30*time.Minute)); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit || out.BasisID != "seven_day" {
+	if out := outlookFor(weeklyOnly(tracker, "idle", 30, 98.5), "m", false, testNow.Add(30*time.Minute)); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit || out.BasisID != "seven_day" {
 		t.Fatalf("98.5%% used %+v", out)
 	}
 
@@ -751,16 +751,16 @@ func TestWeeklyWindowKeepsAReserveToo(t *testing.T) {
 		t.Fatalf("small weekly window %+v", w)
 	}
 	now := testNow.Add(20 * time.Minute)
-	if out := outlookFor(small, "m", now); out.Blocked {
+	if out := outlookFor(small, "m", false, now); out.Blocked {
 		t.Fatalf("86%% used with a 6%% reserve %+v", out)
 	}
-	if out := outlookFor(weeklyOnly(tracker, "small", 30, 95), "m", testNow.Add(30*time.Minute)); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
+	if out := outlookFor(weeklyOnly(tracker, "small", 30, 95), "m", false, testNow.Add(30*time.Minute)); !out.Blocked || out.Basis != coreauth.ResetBasisNearLimit {
 		t.Fatalf("95%% used with a fast weekly pace %+v", out)
 	}
 
 	// A used-up window outranks a nearly full one as the reason.
 	both := snapshot("both", []Window{session(97, "2026-12-10T17:00:00Z"), weekly(100, "2026-12-14T07:00:00Z")})
-	if out := outlookFor(both, "m", testNow); out.Basis != coreauth.ResetBasisExhausted || out.BasisID != "seven_day" {
+	if out := outlookFor(both, "m", false, testNow); out.Basis != coreauth.ResetBasisExhausted || out.BasisID != "seven_day" {
 		t.Fatalf("near limit and exhausted %+v", out)
 	}
 }

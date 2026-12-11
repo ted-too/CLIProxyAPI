@@ -43,6 +43,21 @@ type Window struct {
 	// PaceFrom is the auth index of the credential whose measured pace this
 	// window's reserve was sized from, when it was not its own.
 	PaceFrom string `json:"pace_from,omitempty"`
+	// Hold is set while part of the window is kept for conversations on
+	// models no other account can serve.
+	Hold *Hold `json:"hold,omitempty"`
+}
+
+// Hold is the share of a window an account keeps for work only it can do.
+// Requests for models another account can serve are routed away from the
+// account once less than Percent of the window is left.
+type Hold struct {
+	Percent float64 `json:"percent"`
+	// Models are the exclusive models with a live conversation.
+	Models        []string `json:"models"`
+	Conversations int      `json:"conversations"`
+	// Until is when the hold lapses if those conversations stay quiet.
+	Until time.Time `json:"until"`
 }
 
 // AppliesTo reports whether the window limits the given model. An empty model
@@ -108,6 +123,10 @@ type Snapshot struct {
 	Action       *Action       `json:"action,omitempty"`
 	Windows      []Window      `json:"windows"`
 	BankedResets []BankedReset `json:"banked_resets"`
+	// Models are the model IDs the account itself reports, when its provider
+	// lets it. ExclusiveModels are those no other credential can serve.
+	Models          []string `json:"models,omitempty"`
+	ExclusiveModels []string `json:"exclusive_models,omitempty"`
 }
 
 // Action is a fix only the account owner can make, such as verifying the

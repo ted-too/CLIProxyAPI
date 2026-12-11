@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -209,6 +211,11 @@ func TestSoonestResetSelectorReturnsSessionToItsCredential(t *testing.T) {
 	if got := pickID(t, selector, session("s1"), auths); got != "a" {
 		t.Fatalf("exhausted pick = %q, want a", got)
 	}
+	// Nor while it keeps what it has left for work only it can serve.
+	source.set("b", ResetOutlook{Known: true, Blocked: true, Basis: ResetBasisHeld})
+	if got := pickID(t, selector, session("s1"), auths); got != "a" {
+		t.Fatalf("held pick = %q, want a", got)
+	}
 	// A credential that is no longer a candidate is ignored.
 	gone := &SoonestResetSelector{Source: source, History: fakeHistory{probe.seen: "removed"}}
 	if got := pickID(t, gone, session("s1"), auths); got != "a" {
@@ -257,6 +264,44 @@ func TestSoonestResetSelectorPrefersNearLimitOverExhausted(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		if got := pickID(t, selector, cliproxyexecutor.Options{}, auths); got != "b" {
 			t.Fatalf("pick %d = %q, want b", i, got)
+		}
+	}
+}
+
+func TestSoonestResetSelectorKeepsAHeldShare(t *testing.T) {
+	heldFor := 20 * time.Minute
+	held := ResetOutlook{Known: true, Blocked: true, Basis: ResetBasisHeld, RetryAt: time.Now().Add(heldFor)}
+	source := &fakeOutlooks{outlooks: map[string]ResetOutlook{
+		"a": held,
+		"b": {Known: true, Blocked: true, Basis: ResetBasisNearLimit},
+		"c": {Known: true, Blocked: true, Basis: ResetBasisExhausted},
+	}}
+	selector := &SoonestResetSelector{Source: source}
+	auths := soonestTestAuths("a", "b", "c")
+	// A little room elsewhere beats the held share, and so does an account
+	// only read as exhausted: the provider gets the last word on that.
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, auths); got != "b" {
+		t.Fatalf("pick = %q, want the near-limit account", got)
+	}
+	if got := pickID(t, selector, cliproxyexecutor.Options{}, soonestTestAuths("a", "c")); got != "c" {
+		t.Fatalf("pick = %q, want the exhausted account tried first", got)
+	}
+
+	// With only the held account left the request is refused as a cooldown
+	// that says when to come back, whether one account is left or several.
+	source.set("c", held)
+	for _, remaining := range [][]*Auth{soonestTestAuths("a"), soonestTestAuths("a", "c")} {
+		picked, errPick := selector.Pick(context.Background(), "claude", "claude-opus-5-5", cliproxyexecutor.Options{}, remaining)
+		var cooldown interface {
+			StatusCode() int
+			Headers() http.Header
+		}
+		if picked != nil || !errors.As(errPick, &cooldown) || cooldown.StatusCode() != http.StatusTooManyRequests {
+			t.Fatalf("Pick() = %v, %v; want a 429 refusal", picked, errPick)
+		}
+		wait, errWait := strconv.Atoi(cooldown.Headers().Get("Retry-After"))
+		if errWait != nil || time.Duration(wait)*time.Second < heldFor-time.Minute || time.Duration(wait)*time.Second > heldFor {
+			t.Fatalf("Retry-After %q, want about %s", cooldown.Headers().Get("Retry-After"), heldFor)
 		}
 	}
 }
