@@ -140,7 +140,7 @@ function ActivityPage() {
               ? "What is running and what went wrong"
               : quiet
                 ? "Quiet for the last hour"
-                : `${active} active · ${groups.length} in the last hour${short.length > 0 ? ` · ${short.length} short` : ""} · ${open} failed today`
+                : `${active} active · ${groups.length} in the last hour${short.length > 0 ? ` · ${short.length} short` : ""}${open > 0 ? ` · ${open} failed today` : ""}`
           }
         />
 
@@ -262,20 +262,21 @@ function ActivityPage() {
               )}
             </section>
 
-            <section
-              className="card enter mb-4 p-6!"
-              style={{ "--i": 3 } as CSSProperties}
-              aria-labelledby={`${id}-problems`}
-            >
-              <div className="flex min-h-[34px] flex-wrap items-center justify-between gap-3">
-                <h2
-                  id={`${id}-problems`}
-                  className="flex items-baseline gap-2.5 text-[15px] font-semibold text-ink"
-                >
-                  Problems
-                  <span className="text-[13px] font-normal text-ink-subtle">last 24h</span>
-                </h2>
-                {problems.length > 0 && (
+            {/* Like the status bar, this is only there when there is something to show. */}
+            {problems.length > 0 && (
+              <section
+                className="card enter mb-4 p-6!"
+                style={{ "--i": 3 } as CSSProperties}
+                aria-labelledby={`${id}-problems`}
+              >
+                <div className="flex min-h-[34px] flex-wrap items-center justify-between gap-3">
+                  <h2
+                    id={`${id}-problems`}
+                    className="flex items-baseline gap-2.5 text-[15px] font-semibold text-ink"
+                  >
+                    Problems
+                    <span className="text-[13px] font-normal text-ink-subtle">last 24h</span>
+                  </h2>
                   <Segmented
                     label="Which problems to list"
                     value={show}
@@ -286,35 +287,31 @@ function ActivityPage() {
                       { id: "moves", label: "Moves" },
                     ]}
                   />
+                </div>
+                {listed.length === 0 ? (
+                  <p className="mt-2 flex items-center gap-2.5 text-[13px] text-ink-muted">
+                    <ShieldCheck aria-hidden size={15} className="text-good" />
+                    {show === "moves" ? "No conversation changed account." : "No request failed."}
+                  </p>
+                ) : (
+                  <ul className="mt-1 divide-y divide-line">
+                    {(all ? listed : listed.slice(0, FIRST_PROBLEMS)).map((problem) => (
+                      <ProblemRow
+                        key={`${problem.at}-${problem.kind}-${problem.auth_index}-${problem.session_id ?? ""}-${problem.model ?? ""}-${problem.status ?? 0}`}
+                        problem={problem}
+                        now={now}
+                        name={name}
+                      />
+                    ))}
+                  </ul>
                 )}
-              </div>
-              {listed.length === 0 ? (
-                <p className="mt-2 flex items-center gap-2.5 text-[13px] text-ink-muted">
-                  <ShieldCheck aria-hidden size={15} className="text-good" />
-                  {show === "moves" && problems.length > 0
-                    ? "No conversation changed account."
-                    : show === "failures" && problems.length > 0
-                      ? "No request failed."
-                      : "All clear."}
-                </p>
-              ) : (
-                <ul className="mt-1 divide-y divide-line">
-                  {(all ? listed : listed.slice(0, FIRST_PROBLEMS)).map((problem) => (
-                    <ProblemRow
-                      key={`${problem.at}-${problem.kind}-${problem.auth_index}-${problem.session_id ?? ""}-${problem.model ?? ""}-${problem.status ?? 0}`}
-                      problem={problem}
-                      now={now}
-                      name={name}
-                    />
-                  ))}
-                </ul>
-              )}
-              {!all && listed.length > FIRST_PROBLEMS && (
-                <button type="button" className="link-more mt-3" onClick={() => setAll(true)}>
-                  Show all {listed.length}
-                </button>
-              )}
-            </section>
+                {!all && listed.length > FIRST_PROBLEMS && (
+                  <button type="button" className="link-more mt-3" onClick={() => setAll(true)}>
+                    Show all {listed.length}
+                  </button>
+                )}
+              </section>
+            )}
           </>
         )}
 
