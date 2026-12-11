@@ -4,7 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { ApiError } from "./lib/api";
-import { createAppRouter } from "./router";
+import { BASE_PATH, createAppRouter } from "./router";
 import "./styles.css";
 
 const queryClient = new QueryClient({
@@ -17,6 +17,10 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// The hub also serves this page at its old address; move on to the real one.
+if (!window.location.pathname.startsWith(BASE_PATH))
+  window.history.replaceState(null, "", `${BASE_PATH}/`);
 
 const router = createAppRouter(queryClient);
 

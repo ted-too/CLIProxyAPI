@@ -57,6 +57,10 @@ func (s *Server) setupRoutes() {
 	s.engine.HEAD("/healthz", healthzHandler)
 
 	s.engine.GET("/management.html", s.serveManagementControlPanel)
+	// The fork's dashboard is a single-page app with paths of its own: every
+	// path under /dashboard serves the same file and the page routes itself.
+	s.engine.GET("/dashboard", s.serveManagementControlPanel)
+	s.engine.GET("/dashboard/*path", s.serveManagementControlPanel)
 	openaiHandlers := openai.NewOpenAIAPIHandler(s.handlers)
 	geminiHandlers := gemini.NewGeminiAPIHandler(s.handlers)
 	claudeCodeHandlers := claude.NewClaudeCodeAPIHandler(s.handlers)

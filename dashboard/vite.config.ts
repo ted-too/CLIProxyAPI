@@ -32,6 +32,8 @@ export default defineConfig(({ mode }) => {
       viteSingleFile(),
     ],
     resolve: { tsconfigPaths: true },
+    // The hub serves the page under /dashboard; the dev server does the same.
+    base: "/dashboard/",
     build: { outDir: "dist", emptyOutDir: true },
     server: {
       port: 5317,

@@ -1,14 +1,15 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { createHashHistory, createRouter } from "@tanstack/react-router";
+import { createRouter } from "@tanstack/react-router";
 
 import { routeTree } from "./routeTree.gen";
 
-// The hub serves this page as one file at /management.html, so routes live
-// in the URL's hash.
+/** Where the hub serves the dashboard. Every path under it returns the same page. */
+export const BASE_PATH = "/dashboard";
+
 export function createAppRouter(queryClient: QueryClient) {
   return createRouter({
     routeTree,
-    history: createHashHistory(),
+    basepath: BASE_PATH,
     context: { queryClient },
     defaultPreload: "intent",
     scrollRestoration: true,
