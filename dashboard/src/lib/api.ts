@@ -108,7 +108,9 @@ export const api = {
     request<ActivityReport>("/observability/activity?minutes=60&hours=24").then((report) => ({
       ...report,
       conversations: report.conversations ?? [],
-      problems: report.problems ?? [],
+      // A request its client gave up on is not a problem. The hub stopped
+      // listing those; this drops the ones it stored before it did.
+      problems: (report.problems ?? []).filter((problem) => problem.status !== 499),
     })),
   /** Lets a conversation go from its account, so its next request is routed afresh. */
   releaseConversation: (sessionId: string) =>
