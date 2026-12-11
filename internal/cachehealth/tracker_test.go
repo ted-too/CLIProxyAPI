@@ -281,6 +281,18 @@ func TestLiveConversationsAndRelease(t *testing.T) {
 	if authID, ok := tracker.LastCredential("s2", now.Add(2*time.Minute)); !ok || authID != "b" {
 		t.Fatalf("after its next request: %q %v", authID, ok)
 	}
+	// A request that began before the release and finishes last of all does
+	// not turn the clock back: the conversation stays where it went, and the
+	// late arrival is not a move.
+	before := tracker.Report(context.Background(), now.Add(2*time.Minute), 0, 2)
+	feedAll(tracker, claudeTurn("s2", "a", "claude-opus-5-5", now.Add(-3*time.Second), 100, 20000, 0))
+	if authID, ok := tracker.LastCredential("s2", now.Add(2*time.Minute)); !ok || authID != "b" {
+		t.Fatalf("after a late finisher: %q %v", authID, ok)
+	}
+	after := tracker.Report(context.Background(), now.Add(2*time.Minute), 0, 2)
+	if got, want := conversation(t, after, "s2").Moves, conversation(t, before, "s2").Moves; got != want {
+		t.Fatalf("a late finisher counted as a move: %d, was %d", got, want)
+	}
 
 	// The model with the most requests stands for a conversation, not a
 	// side call that happened to come last.

@@ -51,6 +51,10 @@ const (
 	recoverWindow = 15 * time.Minute
 	// maxMessage is how much of a provider's error text is kept.
 	maxMessage = 240
+	// maxPlainRun is the longest run of letters and digits a word of a
+	// message may have before it is taken for a key. Host names, model
+	// names and request ids are made of shorter runs.
+	maxPlainRun = 24
 	// maxTries caps the failed tries remembered for recovery and for saying
 	// what is failing now.
 	maxTries = 1000
@@ -196,21 +200,41 @@ func messageOf(body string) string {
 }
 
 // redact returns one word of a message with anything secret-looking cut:
-// the query of an address, a token after "Bearer", a key by its prefix, an
-// email's name, and any long unbroken run of key-like characters.
+// the sign-in and the query of an address, a token after "Bearer", the value
+// of a key or token setting, a key by its prefix, an email's name, and any
+// long unbroken run of key-like characters. Host names, model names and
+// request ids are made of short runs and are left alone.
 func redact(word string, afterBearer bool) string {
 	const hidden = "[hidden]"
 	if afterBearer {
 		return hidden
 	}
 	if at := strings.Index(word, "://"); at >= 0 {
-		if query := strings.IndexAny(word[at:], "?#"); query >= 0 {
-			word = word[:at+query] + "?…"
+		rest := word[at+3:]
+		if slash := strings.IndexAny(rest, "/?#"); slash < 0 || strings.LastIndex(rest[:slash], "@") >= 0 {
+			host := rest
+			if slash >= 0 {
+				host = rest[:slash]
+			}
+			if user := strings.LastIndex(host, "@"); user >= 0 {
+				rest = rest[user+1:]
+			}
 		}
-		return word
+		if query := strings.IndexAny(rest, "?#"); query >= 0 {
+			rest = rest[:query] + "?…"
+		}
+		return word[:at+3] + rest
+	}
+	lower := strings.ToLower(word)
+	for _, name := range []string{"key", "token", "secret", "password", "authorization"} {
+		if at := strings.Index(lower, name); at >= 0 {
+			if sep := strings.IndexAny(word[at+len(name):], "=:"); sep >= 0 && sep <= 2 && at+len(name)+sep+1 < len(word) {
+				return word[:at+len(name)+sep+1] + hidden
+			}
+		}
 	}
 	bare := strings.Trim(word, `"'.,;:()[]{}<>`)
-	for _, prefix := range []string{"sk-", "ya29.", "eyJ", "AIza", "ghp_", "Bearer="} {
+	for _, prefix := range []string{"sk-", "ya29.", "eyJ", "AIza", "ghp_"} {
 		if strings.HasPrefix(bare, prefix) {
 			return hidden
 		}
@@ -218,17 +242,16 @@ func redact(word string, afterBearer bool) string {
 	if at := strings.Index(bare, "@"); at > 0 && strings.Contains(bare[at:], ".") {
 		return "…" + bare[at:]
 	}
-	if len(bare) >= 32 {
-		keyLike := true
-		for _, r := range bare {
-			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '+' || r == '/' || r == '=' || r == '.') {
-				keyLike = false
-				break
+	run := 0
+	for _, r := range bare {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '=' {
+			run++
+			if run >= maxPlainRun {
+				return hidden
 			}
+			continue
 		}
-		if keyLike {
-			return hidden
-		}
+		run = 0
 	}
 	return word
 }
@@ -325,6 +348,9 @@ func (t *Tracker) failedLocked(event Event) uint64 {
 		join.Count++
 		if event.At.After(join.LastAt) {
 			join.LastAt = event.At
+		}
+		if event.At.Before(join.At) {
+			join.At = event.At
 		}
 		t.seq++
 		return join.ID

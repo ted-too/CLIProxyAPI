@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/cachehealth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/problems"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 )
 
@@ -103,18 +104,26 @@ func (h *Handler) ReleaseConversation(c *gin.Context) {
 		return
 	}
 	provider, known := cachehealth.Default().ProviderOf(raw)
-	if !known {
-		c.JSON(http.StatusNotFound, gin.H{"error": "no such conversation"})
-		return
-	}
-	if strings.EqualFold(provider, "antigravity") {
+	if known && strings.EqualFold(provider, "antigravity") {
 		c.JSON(http.StatusConflict, gin.H{"error": "Antigravity conversations stay on their account"})
 		return
 	}
 	cachehealth.Default().Release(raw)
-	removed := 0
+	// A conversation with no finished request yet is bound without being
+	// known to the tracker; its binding is still dropped.
+	var result coreauth.SessionAffinityInvalidationResult
 	if sessionID := cliproxysession.NormalizeExplicitID(raw); sessionID != "" {
-		removed = h.authManager.InvalidateSessionAffinity(sessionID).Removed
+		result = h.authManager.InvalidateSessionAffinity(sessionID)
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "session_id": raw, "removed": removed})
+	if !known && result.Removed+result.CacheRemoved+result.LCPRemoved == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no such conversation"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"status":        "ok",
+		"session_id":    raw,
+		"removed":       result.Removed,
+		"cache_removed": result.CacheRemoved,
+		"lcp_removed":   result.LCPRemoved,
+	})
 }

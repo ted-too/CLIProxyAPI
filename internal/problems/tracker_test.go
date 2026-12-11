@@ -201,6 +201,11 @@ func TestMessagesAreKeptFreeOfSecrets(t *testing.T) {
 		`account someone@example.com is not allowed`:                                             `account …@example.com is not allowed`,
 		`token 0123456789abcdef0123456789abcdef0123 expired`:                                     `token [hidden] expired`,
 		`{"error":{"message":"Your credit balance is too low to access the API."}}`:              `Your credit balance is too low to access the API.`,
+		`Get "https://user:hunter2@proxy.example.com/v1?x=1": EOF`:                               `Get "https://proxy.example.com/v1?… EOF`,
+		`bad api_key=abc123 and "access_token":"zzz" here`:                                       `bad api_key=[hidden] and "access_token":[hidden] here`,
+		// Host names, model names and request ids are not secrets.
+		`dial tcp: lookup generativelanguage.googleapis.com: no such host`:                                `dial tcp: lookup generativelanguage.googleapis.com: no such host`,
+		`model gemini-2.5-flash-preview-09-2025 not found (request 0b6a3c2e-7d1f-4e55-9a10-3f2c8d7e6b5a)`: `model gemini-2.5-flash-preview-09-2025 not found (request 0b6a3c2e-7d1f-4e55-9a10-3f2c8d7e6b5a)`,
 	}
 	for body, want := range cases {
 		if got := messageOf(body); got != want {

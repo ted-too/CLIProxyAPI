@@ -313,8 +313,12 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	}
 	t.dirtySessions = true
 	s.Total.add(one)
-	s.LastAt = at
-	s.LastAuthIndex, s.LastModel = record.AuthIndex, strings.TrimSpace(record.Model)
+	// Records arrive as requests finish, not as they begin: one that began
+	// before the latest known request must not turn the clock back.
+	if !at.Before(s.LastAt) {
+		s.LastAt = at
+		s.LastAuthIndex, s.LastModel = record.AuthIndex, strings.TrimSpace(record.Model)
+	}
 	if !contains(s.Accounts, record.AuthIndex) {
 		s.Accounts = append(s.Accounts, record.AuthIndex)
 	}
@@ -324,6 +328,13 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	if st == nil {
 		st = &stream{}
 		s.Models[model] = st
+	}
+	if st.Requests > 0 && at.Before(st.LastAt) {
+		// A request that began before this model's latest one and finished
+		// after it. It is counted, but it says nothing about where the
+		// conversation is now or what its next prompt should find in cache.
+		st.Requests++
+		return
 	}
 	if st.Requests > 0 {
 		moved := st.LastAuth != record.AuthID
