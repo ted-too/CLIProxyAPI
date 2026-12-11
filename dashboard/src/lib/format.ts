@@ -82,6 +82,12 @@ export function providerName(provider: string): string {
   return PROVIDER_NAMES[provider] ?? provider.charAt(0).toUpperCase() + provider.slice(1);
 }
 
+/** A cache lifetime in seconds, in the one unit it is set in: "3 min", "1 h". */
+export function lifetime(seconds: number): string {
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} min`;
+  return `${Math.round(seconds / 360) / 10} h`;
+}
+
 /** How long ago, in as few characters as it takes: "now", "2m", "3h", "5d". */
 export function ago(ms: number, now: number): string {
   const delta = Math.abs(now - ms);

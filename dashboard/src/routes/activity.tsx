@@ -11,6 +11,7 @@ import {
   Moon,
   RefreshCcw,
   ShieldCheck,
+  Snowflake,
 } from "lucide-react";
 import { Fragment, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 
@@ -23,7 +24,7 @@ import { StatusBar } from "@/components/status-bar";
 import { BrandIcon, ButtonLabel, Empty, Loading, Pill, Tip } from "@/components/ui";
 import { ACTIVE_MS, addUp, groupConversations, splitShort, unrecovered } from "@/lib/activity";
 import { api } from "@/lib/api";
-import { ago, compact, maskLabel, modelName, parseTime, percent } from "@/lib/format";
+import { ago, compact, lifetime, maskLabel, modelName, parseTime, percent } from "@/lib/format";
 import { activityQuery, credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import type { CacheTally, LiveConversation, Problem } from "@/lib/types";
@@ -449,6 +450,11 @@ function ConversationRow({
   onMove?: () => void;
 }) {
   const isActive = last !== null && now - last <= ACTIVE_MS;
+  const ownLast = parseTime(conversation.last_at);
+  const cold =
+    !!conversation.cache_seconds &&
+    ownLast !== null &&
+    now - ownLast > conversation.cache_seconds * 1000;
   const elsewhere =
     conversation.bound &&
     conversation.bound_auth_index &&
@@ -509,6 +515,15 @@ function ConversationRow({
                   tip="Times it has changed account. Each one sends its prompt again uncached."
                 >
                   {conversation.moves}
+                </Pill>
+              )}
+              {cold && (
+                <Pill
+                  tone="neutral"
+                  icon={<Snowflake aria-hidden size={11} />}
+                  tip={`Quiet for longer than its prompt stays cached (${lifetime(conversation.cache_seconds ?? 0)}). Its next request goes to whichever account is next in line.`}
+                >
+                  Cold
                 </Pill>
               )}
             </p>

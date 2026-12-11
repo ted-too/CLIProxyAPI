@@ -194,6 +194,17 @@ export type CacheFinding = {
   session_id?: string;
 };
 
+/** How long one model's prompts stay cached, as the hub has learned it. */
+export type CacheLifetime = {
+  provider: string;
+  model: string;
+  /** The pause past which a conversation comes back cold. Only means something when known. */
+  seconds: number;
+  known: boolean;
+  /** Cache-write tokens by the lifetime, in seconds, the provider named for them. */
+  written_seconds?: Record<string, number> | null;
+};
+
 export type CacheReport = {
   generated_at: string;
   from_date: string;
@@ -207,6 +218,7 @@ export type CacheReport = {
   models?: { provider: string; model: string; total: CacheTally }[] | null;
   conversations: CacheConversation[];
   findings: CacheFinding[] | null;
+  cache_lifetimes?: CacheLifetime[] | null;
 };
 
 export type Credential = {
@@ -244,6 +256,8 @@ export type LiveConversation = {
   auth_index: string;
   /** The size of its latest prompt: what a move to another account sends again uncached. */
   prompt_tokens?: number;
+  /** How long that prompt stays cached after a request, in seconds, when the hub knows. */
+  cache_seconds?: number;
   /** The conversation it was started from, when it is a side conversation such as a subagent's. */
   parent_session_id?: string;
   /** Set when the hub can see which account routing holds it on: where its next request goes. Unset does not mean it is free. */

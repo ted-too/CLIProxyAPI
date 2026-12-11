@@ -8,10 +8,10 @@ import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
 import { BrandAvatar, BrandIcon, Empty, Loading, Tip, providerColor } from "@/components/ui";
-import { compact, maskLabel, percent } from "@/lib/format";
+import { compact, lifetime, maskLabel, percent } from "@/lib/format";
 import { cacheQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
-import type { CacheReport } from "@/lib/types";
+import type { CacheLifetime, CacheReport } from "@/lib/types";
 
 const RANGES = [
   { id: "7", label: "7 days" },
@@ -59,6 +59,39 @@ const shortDay = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   timeZone: "UTC",
 });
+
+/** What the models table says about how long a model's prompts stay cached, and why. */
+function cacheLasts(entry: CacheLifetime | undefined): { label: string; tip: string } {
+  const named = Object.entries(entry?.written_seconds ?? {})
+    .map(([seconds, tokens]) => ({ seconds: Number(seconds), tokens }))
+    .filter((write) => write.tokens > 0)
+    .sort((a, b) => a.seconds - b.seconds);
+  const written = named.reduce((sum, write) => sum + write.tokens, 0);
+  if (written > 0) {
+    const shares = named
+      .map(
+        (write) => `${percent((write.tokens / written) * 100, 0)} for ${lifetime(write.seconds)}`,
+      )
+      .join(", ");
+    return {
+      label:
+        named.length === 1
+          ? lifetime(named[0].seconds)
+          : `${lifetime(named[0].seconds)} – ${lifetime(named[named.length - 1].seconds)}`,
+      tip: `Set by each request. Of what was written, ${shares}. A conversation keeps its account for as long as most of its own prompt lasts.`,
+    };
+  }
+  if (entry?.known) {
+    return {
+      label: lifetime(entry.seconds),
+      tip: "Learned from your traffic: turns come back uncached after a longer pause. A conversation quiet for longer than this goes to whichever account is next in line.",
+    };
+  }
+  return {
+    label: "–",
+    tip: "Not known yet. The hub learns it from how turns come back after a pause. Until then a conversation keeps its account.",
+  };
+}
 
 function CachePage() {
   const search = Route.useSearch();
@@ -242,7 +275,7 @@ function CachePage() {
                   Models
                 </h2>
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[640px] border-collapse text-[13px]">
+                  <table className="w-full min-w-[760px] border-collapse text-[13px]">
                     <thead>
                       <tr className="border-b border-line text-left text-xs text-ink-subtle">
                         <th scope="col" className="py-2 pr-4 font-normal">
@@ -260,60 +293,77 @@ function CachePage() {
                         <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
                           Out
                         </th>
+                        <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
+                          Cache lasts
+                        </th>
                         <th scope="col" className="w-[260px] py-2 pl-6 font-normal">
                           From cache
                         </th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(report.models ?? []).map((entry) => (
-                        <tr
-                          key={`${entry.provider}:${entry.model}`}
-                          className="border-b border-line last:border-b-0"
-                        >
-                          <td className="py-2.5 pr-4">
-                            <span className="flex items-center gap-2">
-                              <BrandIcon provider={entry.provider} size={14} />
-                              <span className="truncate font-medium text-ink">
-                                {entry.model || "Other"}
+                      {(report.models ?? []).map((entry) => {
+                        const lasts = cacheLasts(
+                          report.cache_lifetimes?.find(
+                            (l) => l.provider === entry.provider && l.model === entry.model,
+                          ),
+                        );
+                        return (
+                          <tr
+                            key={`${entry.provider}:${entry.model}`}
+                            className="border-b border-line last:border-b-0"
+                          >
+                            <td className="py-2.5 pr-4">
+                              <span className="flex items-center gap-2">
+                                <BrandIcon provider={entry.provider} size={14} />
+                                <span className="truncate font-medium text-ink">
+                                  {entry.model || "Other"}
+                                </span>
                               </span>
-                            </span>
-                          </td>
-                          <td className="py-2.5 pr-4 text-right tabular-nums text-ink">
-                            {entry.total.requests.toLocaleString()}
-                          </td>
-                          <td className="py-2.5 pr-4 text-right tabular-nums text-ink">
-                            {compact(entry.total.input_tokens)}
-                          </td>
-                          <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
-                            {compact(entry.total.uncached_tokens)}
-                          </td>
-                          <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
-                            {compact(entry.total.output_tokens)}
-                          </td>
-                          <td className="py-2.5 pl-6">
-                            <span className="flex items-center gap-3">
-                              <span className="w-9 shrink-0 tabular-nums text-ink">
-                                {percent(entry.total.hit_rate * 100, 0)}
-                              </span>
-                              <span
-                                className="relative h-1.5 flex-1 rounded-full"
-                                style={{ color: providerColor(entry.provider) }}
-                              >
+                            </td>
+                            <td className="py-2.5 pr-4 text-right tabular-nums text-ink">
+                              {entry.total.requests.toLocaleString()}
+                            </td>
+                            <td className="py-2.5 pr-4 text-right tabular-nums text-ink">
+                              {compact(entry.total.input_tokens)}
+                            </td>
+                            <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
+                              {compact(entry.total.uncached_tokens)}
+                            </td>
+                            <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
+                              {compact(entry.total.output_tokens)}
+                            </td>
+                            <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
+                              <Tip text={lasts.tip} className="justify-end">
+                                {lasts.label}
+                              </Tip>
+                            </td>
+                            <td className="py-2.5 pl-6">
+                              <span className="flex items-center gap-3">
+                                <span className="w-9 shrink-0 tabular-nums text-ink">
+                                  {percent(entry.total.hit_rate * 100, 0)}
+                                </span>
                                 <span
-                                  aria-hidden
-                                  className="absolute inset-0 rounded-full bg-current opacity-15"
-                                />
-                                <span
-                                  aria-hidden
-                                  className="absolute inset-y-0 left-0 rounded-full bg-current"
-                                  style={{ width: `${Math.min(100, entry.total.hit_rate * 100)}%` }}
-                                />
+                                  className="relative h-1.5 flex-1 rounded-full"
+                                  style={{ color: providerColor(entry.provider) }}
+                                >
+                                  <span
+                                    aria-hidden
+                                    className="absolute inset-0 rounded-full bg-current opacity-15"
+                                  />
+                                  <span
+                                    aria-hidden
+                                    className="absolute inset-y-0 left-0 rounded-full bg-current"
+                                    style={{
+                                      width: `${Math.min(100, entry.total.hit_rate * 100)}%`,
+                                    }}
+                                  />
+                                </span>
                               </span>
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

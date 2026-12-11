@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { listOf, maskLabel, modelName } from "./format";
+import { lifetime, listOf, maskLabel, modelName } from "./format";
 
 describe("maskLabel", () => {
   it("hides the domain as well as the name", () => {
@@ -31,5 +31,14 @@ describe("listOf", () => {
     expect(listOf(["A"])).toBe("A");
     expect(listOf(["A", "B"])).toBe("A and B");
     expect(listOf(["A", "B", "C"])).toBe("A, B and C");
+  });
+});
+
+describe("lifetime", () => {
+  it("names a cache lifetime in minutes, then hours", () => {
+    expect(lifetime(180)).toBe("3 min");
+    expect(lifetime(300)).toBe("5 min");
+    expect(lifetime(3600)).toBe("1 h");
+    expect(lifetime(43200)).toBe("12 h");
   });
 });
