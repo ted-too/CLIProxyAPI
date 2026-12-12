@@ -84,6 +84,7 @@ export function sumFigures(rows: UsageFigures[]): UsageFigures {
   const zero = () => ({ input: 0, cache_read: 0, cache_write: 0, output: 0, total: 0 });
   const out: UsageFigures = { requests: 0, tokens: zero(), cost: zero(), cache_savings: 0 };
   let none = 0;
+  let guessed = 0;
   for (const row of rows) {
     out.requests += row.requests;
     for (const kind of [...USAGE_KINDS, "total"] as const) {
@@ -92,8 +93,13 @@ export function sumFigures(rows: UsageFigures[]): UsageFigures {
     }
     out.cache_savings += row.cache_savings;
     none += row.unpriced_tokens ?? 0;
+    guessed += row.estimated_cost ?? 0;
   }
-  return none > 0 ? { ...out, unpriced_tokens: none } : out;
+  return {
+    ...out,
+    ...(none > 0 ? { unpriced_tokens: none } : {}),
+    ...(guessed > 0 ? { estimated_cost: guessed } : {}),
+  };
 }
 
 /** Round steps for an axis that starts at nothing: 0, 500, 1000 for a peak of 944. */

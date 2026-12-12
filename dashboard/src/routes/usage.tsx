@@ -4,15 +4,16 @@ import { ChevronRight, Plus } from "lucide-react";
 import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
 import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
+import { ModelPriceDialog } from "@/components/model-price";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
 import { BrandIcon, Empty, Figure, Loading, Tip, TipRows, providerColor } from "@/components/ui";
 import { UsageDayChart } from "@/components/usage-chart";
-import { compact, maskLabel, money, percent, price, providerName } from "@/lib/format";
+import { compact, maskLabel, money, percent, price, providerName, rate } from "@/lib/format";
 import { usageQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
-import type { UsageAccount, UsageFigures, UsageReport } from "@/lib/types";
+import type { UsageAccount, UsageFigures, UsageModel, UsageReport } from "@/lib/types";
 import {
   KIND_LABELS,
   USAGE_KINDS,
@@ -117,6 +118,7 @@ function UsagePage() {
   const fetched = Date.parse(report?.prices.fetched_at ?? "");
   const stale = Boolean(report?.prices.error) && Number.isFinite(fetched);
   const none = report?.total.unpriced_tokens ?? 0;
+  const guessed = report?.total.estimated_cost ?? 0;
   const estimated = (report?.accounts ?? []).filter(
     (account) => account.estimated && accountReturn(account) !== null,
   ).length;
@@ -185,6 +187,14 @@ function UsagePage() {
                   <span className="text-sm text-ink-muted">
                     {mode === "cost" ? "at list prices" : "tokens"}
                   </span>
+                  {mode === "cost" && guessed > 0 && (
+                    <Tip
+                      text="No model on record, valued at provider averages"
+                      className="text-sm text-ink-subtle"
+                    >
+                      · incl. {money(guessed)} estimated
+                    </Tip>
+                  )}
                   {mode === "cost" && none > 0 && (
                     <Tip text="No list price" className="text-sm text-ink-subtle">
                       · {compact(none)} tokens unpriced
@@ -425,25 +435,30 @@ function Value({
 }) {
   if (unpriced(figures)) return dash;
   const partial = (figures.unpriced_tokens ?? 0) > 0;
+  const guessed = figures.estimated_cost ?? 0;
+  // All of it an estimate: the tip says what it rests on, not how much of it is one.
+  const all = guessed > 0 && guessed >= figures.cost.total - 0.005;
+  const basis = note ?? (all ? "Provider average rates" : undefined);
   return (
     <Tip
       className="justify-end"
       text={
         <span className="flex flex-col gap-1.5">
-          {note && <span>{note}</span>}
+          {basis && <span>{basis}</span>}
           <TipRows
             rows={[
               ...USAGE_KINDS.map((kind) => ({
                 label: KIND_LABELS[kind],
                 value: money(figures.cost[kind]),
               })),
+              ...(guessed > 0 && !all ? [{ label: "incl. estimated", value: money(guessed) }] : []),
               ...unpricedRow(figures),
             ]}
           />
         </span>
       }
     >
-      {figures.estimated && <Approx />}
+      {(figures.estimated || guessed > 0) && <Approx />}
       <span className={partial ? PARTIAL : undefined}>{money(figures.cost.total)}</span>
     </Tip>
   );
@@ -455,7 +470,24 @@ type Row = {
   figures: UsageFigures & { estimated?: boolean };
   color: string;
   account?: UsageAccount;
+  /** A model with a name, which the owner can price themselves. */
+  model?: UsageModel;
+  /** What the row's value rests on when it is an estimate, for its tip. */
+  note?: string;
 };
+
+/** A quiet way to say a price: there when wanted, never asking. */
+const SET_PRICE =
+  "inline-flex items-baseline gap-1 rounded text-ink-subtle no-underline outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-line-strong";
+
+/** The owner's price for a model, as a tip's rows. */
+function ownPriceRows(price: NonNullable<UsageModel["own_price"]>) {
+  // The order the prices are typed in.
+  return (["input", "output", "cache_read", "cache_write"] as const).map((kind) => ({
+    label: KIND_LABELS[kind],
+    value: `${rate(price[kind])} / M`,
+  }));
+}
 
 /**
  * The breakdown by model, account or day. Every view has the same columns, so
@@ -474,6 +506,8 @@ function Breakdown({
 }) {
   const { showEmails } = useSession();
   const [open, setOpen] = useState(false);
+  // The model whose price is being typed, by its key.
+  const [pricing, setPricing] = useState<string | null>(null);
   const whole = amounts(report.total, mode).total;
   const unpricedTag = (
     <Tip text="No list price" className="items-center">
@@ -489,6 +523,11 @@ function Breakdown({
       key: `${model.provider}:${model.model}`,
       figures: model,
       color: providerColor(model.provider),
+      ...(model.model
+        ? { model }
+        : model.priced
+          ? { note: `${providerName(model.provider)} average rates` }
+          : {}),
       name: (
         <span className="flex h-5 items-center gap-2">
           <BrandIcon provider={model.provider} size={14} />
@@ -498,7 +537,19 @@ function Breakdown({
             // Use from before the hub kept tallies by model.
             <span className="truncate text-ink-muted">Model not recorded</span>
           )}
-          {mode === "cost" && !model.priced && unpricedTag}
+          {/* A named model says so where its value would be, with the way to price it. */}
+          {mode === "cost" && !model.priced && !model.model && unpricedTag}
+          {model.own_price && (
+            <Tip text={<TipRows rows={ownPriceRows(model.own_price)} />} className="items-center">
+              <button
+                type="button"
+                className="tag press cursor-pointer outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-line-strong"
+                onClick={() => setPricing(`${model.provider}:${model.model}`)}
+              >
+                Your price
+              </button>
+            </Tip>
+          )}
         </span>
       ),
     });
@@ -531,6 +582,9 @@ function Breakdown({
         key: account.auth_index,
         figures: account,
         account,
+        ...(account.estimated
+          ? { note: `Priced at ${providerName(account.provider)}'s model mix` }
+          : {}),
         color: providerColor(account.provider),
         name: (
           <span className="flex h-5 items-center gap-2">
@@ -558,12 +612,14 @@ function Breakdown({
       </td>
       {priced && (
         <td className={`${TD} ${mode === "cost" ? lead : follow}`}>
-          <Value
-            figures={row.figures}
-            {...(row.account?.estimated
-              ? { note: `Priced at ${providerName(row.account.provider)}'s model mix` }
-              : {})}
-          />
+          {row.model && !row.model.priced ? (
+            <button type="button" className={SET_PRICE} onClick={() => setPricing(row.key)}>
+              <Plus aria-hidden size={12} className="self-center" />
+              Set price
+            </button>
+          ) : (
+            <Value figures={row.figures} {...(row.note ? { note: row.note } : {})} />
+          )}
         </td>
       )}
       {view === "account" && (
@@ -580,12 +636,14 @@ function Breakdown({
       )}
     </>
   );
-  const line = (row: Row) => (
+  const line = (row: Row, nested = false) => (
     <tr key={row.key} className="border-b border-line last:border-b-0">
-      <td className="py-2.5 pr-4">{row.name}</td>
+      <td className={`py-2.5 pr-4 ${nested ? "pl-[22px]" : ""}`}>{row.name}</td>
       {cells(row)}
       <td className="py-2.5 pl-6">
-        {!(mode === "cost" && unpriced(row.figures)) && (
+        {mode === "cost" && unpriced(row.figures) ? (
+          dash
+        ) : (
           <ShareCell part={amounts(row.figures, mode).total} whole={whole} color={row.color} />
         )}
       </td>
@@ -598,74 +656,84 @@ function Breakdown({
     color: "var(--hub-text-subtle)",
   };
 
+  const pricedModel = report.models.find(
+    (model) => model.model && `${model.provider}:${model.model}` === pricing,
+  );
+
   return (
-    <table className="w-full min-w-[760px] border-collapse text-[13px]">
-      <thead>
-        <tr className="border-b border-line text-left text-xs text-ink-subtle">
-          <th scope="col" className="py-2 pr-4 font-normal">
-            {VIEWS.find((option) => option.id === view)?.label}
-          </th>
-          <th scope="col" className={`w-28 ${TH}`}>
-            Requests
-          </th>
-          <th scope="col" className={`w-28 ${TH}`}>
-            Tokens
-          </th>
-          {priced && (
-            <th scope="col" className={`w-32 ${TH}`}>
-              Value
+    <>
+      {pricedModel && (
+        <ModelPriceDialog key={pricing} model={pricedModel} onClose={() => setPricing(null)} />
+      )}
+      <table className="w-full min-w-[760px] border-collapse text-[13px]">
+        <thead>
+          <tr className="border-b border-line text-left text-xs text-ink-subtle">
+            <th scope="col" className="py-2 pr-4 font-normal">
+              {VIEWS.find((option) => option.id === view)?.label}
             </th>
-          )}
-          {view === "account" && (
-            <>
-              <th scope="col" className={`w-36 ${TH}`}>
-                Plan
+            <th scope="col" className={`w-28 ${TH}`}>
+              Requests
+            </th>
+            <th scope="col" className={`w-28 ${TH}`}>
+              Tokens
+            </th>
+            {priced && (
+              <th scope="col" className={`w-32 ${TH}`}>
+                Value
               </th>
-              {priced && (
-                <th scope="col" className={`w-24 ${TH}`}>
-                  Return
+            )}
+            {view === "account" && (
+              <>
+                <th scope="col" className={`w-36 ${TH}`}>
+                  Plan
                 </th>
-              )}
-            </>
-          )}
-          <th scope="col" className="w-[260px] py-2 pl-6 font-normal">
-            Share
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {shown.map(line)}
-        {folded.length > 0 && (
-          <tr className="border-b border-line last:border-b-0">
-            <td className="py-2.5 pr-4">
-              <button
-                type="button"
-                className="flex h-5 items-center gap-2 rounded text-ink-muted outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-line-strong"
-                aria-expanded={open}
-                onClick={() => setOpen(!open)}
-              >
-                <ChevronRight
-                  aria-hidden
-                  size={14}
-                  className={`transition-transform ${open ? "rotate-90" : ""}`}
-                />
-                {folded.length} more
-              </button>
-            </td>
-            {cells(rest)}
-            <td className="py-2.5 pl-6">
-              <ShareCell
-                part={amounts(rest.figures, mode).total}
-                whole={whole}
-                color={rest.color}
-              />
-            </td>
+                {priced && (
+                  <th scope="col" className={`w-24 ${TH}`}>
+                    Return
+                  </th>
+                )}
+              </>
+            )}
+            <th scope="col" className="w-[260px] py-2 pl-6 font-normal">
+              Share
+            </th>
           </tr>
-        )}
-        {open && folded.map(line)}
-        {unranked.map(line)}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {shown.map((row) => line(row))}
+          {/* What has no value yet comes before the fold, so the fold's rows end the table. */}
+          {unranked.map((row) => line(row))}
+          {folded.length > 0 && (
+            <tr className="border-b border-line last:border-b-0">
+              <td className="py-2.5 pr-4">
+                <button
+                  type="button"
+                  className="flex h-5 items-center gap-2 rounded text-ink-muted outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-line-strong"
+                  aria-expanded={open}
+                  onClick={() => setOpen(!open)}
+                >
+                  <ChevronRight
+                    aria-hidden
+                    size={14}
+                    className={`transition-transform ${open ? "rotate-90" : ""}`}
+                  />
+                  {folded.length} more
+                </button>
+              </td>
+              {cells(rest)}
+              <td className="py-2.5 pl-6">
+                <ShareCell
+                  part={amounts(rest.figures, mode).total}
+                  whole={whole}
+                  color={rest.color}
+                />
+              </td>
+            </tr>
+          )}
+          {open && folded.map((row) => line(row, true))}
+        </tbody>
+      </table>
+    </>
   );
 }
 
@@ -676,7 +744,7 @@ function Plan({ account }: { account: UsageAccount }) {
       <Link
         to="/accounts"
         search={{ focus: account.auth_index, manage: "price" }}
-        className="inline-flex items-baseline gap-1 text-ink-subtle no-underline hover:text-ink"
+        className={SET_PRICE}
       >
         <Plus aria-hidden size={12} className="self-center" />
         Set price

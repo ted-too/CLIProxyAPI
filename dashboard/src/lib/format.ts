@@ -71,6 +71,13 @@ export function price(value: number): string {
   return Number.isInteger(value) ? "$" + value.toLocaleString("en-US") : money(value);
 }
 
+/** A price per million tokens, which can be a fraction of a cent: $3, $0.30, $0.075. */
+export function rate(value: number): string {
+  if (Number.isInteger(value)) return "$" + value.toLocaleString("en-US");
+  const cents = value.toFixed(2);
+  return "$" + (Number(cents) === value ? cents : String(value));
+}
+
 /** A round sum for an axis or a bar label: $944 / $1.2K / $12K. */
 export function roundMoney(value: number): string {
   if (value >= 10_000) return "$" + Math.round(value / 1000) + "K";

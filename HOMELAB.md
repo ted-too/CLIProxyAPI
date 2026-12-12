@@ -430,11 +430,14 @@ replace it.
   how tokens are charged, a bar for each day stacked by provider, and a
   breakdown by model, account or day. The account view adds what each account
   costs a month and its "Return": the value of its use over its price for
-  the days counted. A figure marked "≈" is partly priced at the provider's
-  mix of models, a dotted underline marks a value that leaves out tokens with
-  no price, and a model the price list does not have is tagged "Unpriced".
-  Models under 1% fold into one row. With no price list the page counts in
-  tokens only.
+  the days counted. A figure marked "≈" is partly an estimate: use with no
+  model on record valued at its provider's average, or an account's use
+  priced at its provider's mix of models. A dotted underline marks a value
+  that leaves out tokens with no price. A model the price list does not have
+  shows "Set price" where its value would be, which opens a dialog for the
+  owner's price in dollars a million tokens; a model priced that way is
+  tagged "Your price", and the tag opens the dialog again. Models under 1%
+  fold into one row. With no price list the page counts in tokens only.
 - **Activity**: the one list of conversations (last hour or last day) with
   the account each is on, how its cache is doing, and a Move action that
   routes its next request afresh; and the problems of the last day.

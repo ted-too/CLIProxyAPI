@@ -7,6 +7,7 @@ import type {
   ProvidersReport,
   QuotaHistory,
   QuotaReport,
+  ModelPrice,
   UsageReport,
 } from "./types";
 
@@ -159,6 +160,12 @@ export const api = {
     request<unknown>("/routing/quota/end", {
       method: "PUT",
       body: JSON.stringify({ auth_index: authIndex, ends_at: endsAt }),
+    }),
+  /** The owner's price for a model, used before the list's; null gives it back to the list. */
+  setModelPrice: (model: string, price: ModelPrice | null) =>
+    request<unknown>("/observability/usage/price", {
+      method: "PUT",
+      body: JSON.stringify({ model, ...price }),
     }),
   /** What the owner pays for an account a month, in US dollars; null clears it. */
   setCost: (authIndex: string, monthlyCost: number | null) =>

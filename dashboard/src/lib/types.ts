@@ -380,8 +380,19 @@ export type UsageFigures = {
   cost: UsageTokens;
   /** How much more the cache reads would have cost as plain input. */
   cache_savings: number;
-  /** Tokens of models the price list does not name: counted, at no cost. */
+  /** Tokens of models nobody has a price for: counted, at no cost. */
   unpriced_tokens?: number;
+  /** The part of the cost that is use with no model on record, valued at its provider's average. */
+  estimated_cost?: number;
+};
+
+/** A model's prices in US dollars a million tokens. */
+export type ModelPrice = {
+  input: number;
+  output: number;
+  /** Left out, a cache price is the input price. */
+  cache_read?: number;
+  cache_write?: number;
 };
 
 export type UsageProvider = UsageFigures & { provider: string };
@@ -391,6 +402,8 @@ export type UsageModel = UsageFigures & {
   /** Empty for use from before tallies were kept by model. */
   model: string;
   priced: boolean;
+  /** The owner's price, when that is the one the model is valued at. */
+  own_price?: Required<ModelPrice>;
 };
 export type UsageAccount = UsageFigures & {
   auth_index: string;

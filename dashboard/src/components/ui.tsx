@@ -127,7 +127,12 @@ export function Tip({
   const id = useId();
   const show = () => {
     setBox(trigger.current?.getBoundingClientRect() ?? null);
-    setInto(trigger.current?.closest("dialog") ?? document.body);
+    // Else inside the dashboard's root, where its colors are defined, so a tip can draw a series color.
+    setInto(
+      trigger.current?.closest("dialog") ??
+        trigger.current?.closest(".obsidian-analytics-dashboard") ??
+        document.body,
+    );
   };
   const hide = () => setBox(null);
   const below = box !== null && box.top < 90;

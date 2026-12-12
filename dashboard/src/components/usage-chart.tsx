@@ -108,6 +108,8 @@ export function UsageDayChart({
                 // Used, with nothing to count in this mode: tokens no price is known for.
                 const blank = value === 0 && day.requests > 0;
                 const none = day.unpriced_tokens ?? 0;
+                // The part of the day's value that is use with no model on record.
+                const guessed = mode === "cost" ? (day.estimated_cost ?? 0) : 0;
                 return (
                   <div
                     key={day.date}
@@ -133,10 +135,24 @@ export function UsageDayChart({
                                   })),
                                 {
                                   label: "Total",
-                                  value: <span className="font-semibold">{exact(value)}</span>,
+                                  value: (
+                                    <span className="font-semibold">
+                                      {guessed > 0 && "≈"}
+                                      {exact(value)}
+                                    </span>
+                                  ),
                                   mark: <span />,
                                 },
-                                // What the total leaves out sits with it.
+                                // What the total rests on, and what it leaves out, sit with it.
+                                ...(guessed > 0
+                                  ? [
+                                      {
+                                        label: "incl. estimated",
+                                        value: exact(guessed),
+                                        mark: <span />,
+                                      },
+                                    ]
+                                  : []),
                                 ...(mode === "cost" && none > 0
                                   ? [
                                       {
@@ -188,6 +204,7 @@ export function UsageDayChart({
                                   : undefined
                               }
                             >
+                              {guessed > 0 && "≈"}
                               {round(value)}
                             </span>
                           )}

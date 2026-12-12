@@ -99,11 +99,18 @@ describe("folding small rows", () => {
   });
 
   it("adds the folded rows up", () => {
-    const sum = sumFigures([figures(1, 2), figures(0.5, 1, { unpriced_tokens: 1 })]);
-    expect(sum.cost.total).toBe(1.5);
-    expect(sum.tokens.total).toBe(3);
-    expect(sum.requests).toBe(2);
+    const sum = sumFigures([
+      figures(1, 2),
+      figures(0.5, 1, { unpriced_tokens: 1 }),
+      figures(2, 4, { estimated_cost: 2 }),
+    ]);
+    expect(sum.cost.total).toBe(3.5);
+    expect(sum.tokens.total).toBe(7);
+    expect(sum.requests).toBe(3);
     expect(sum.unpriced_tokens).toBe(1);
+    // How much of the sum is an estimate is carried too.
+    expect(sum.estimated_cost).toBe(2);
+    expect(sumFigures([figures(1, 2)])).not.toHaveProperty("estimated_cost");
   });
 });
 
