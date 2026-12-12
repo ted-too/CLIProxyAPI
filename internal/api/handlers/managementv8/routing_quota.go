@@ -112,3 +112,25 @@ func (h *Handler) PutRoutingQuotaEnd(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
+
+// PutRoutingQuotaCost records what the owner pays for an account each month,
+// in US dollars. The usage report sets it against what the account's use
+// would have cost at list prices. Routing does not use it.
+//
+// Body: {"auth_index": "...", "monthly_cost": 200}; zero is a free account,
+// and a null or missing monthly_cost clears it.
+func (h *Handler) PutRoutingQuotaCost(c *gin.Context) {
+	var body struct {
+		AuthIndex   string   `json:"auth_index"`
+		MonthlyCost *float64 `json:"monthly_cost"`
+	}
+	if errBind := c.ShouldBindJSON(&body); errBind != nil || strings.TrimSpace(body.AuthIndex) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required, and monthly_cost must be a number or null"})
+		return
+	}
+	if errSet := quota.Default().SetMonthlyCost(c.Request.Context(), strings.TrimSpace(body.AuthIndex), body.MonthlyCost); errSet != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errSet.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}

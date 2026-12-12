@@ -155,6 +155,9 @@ type Snapshot struct {
 	// Subscription is what the provider says about the account's billing,
 	// when it says anything.
 	Subscription *Subscription `json:"subscription,omitempty"`
+	// MonthlyCost is what the owner said the account costs a month, in US
+	// dollars. Zero is a free account; absent, the owner has not said.
+	MonthlyCost *float64 `json:"monthly_cost,omitempty"`
 }
 
 // Action is a fix only the account owner can make, such as verifying the

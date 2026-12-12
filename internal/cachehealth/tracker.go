@@ -55,7 +55,13 @@ type Totals struct {
 	UncachedTokens   int64 `json:"uncached_tokens"`
 	CacheReadTokens  int64 `json:"cache_read_tokens"`
 	CacheWriteTokens int64 `json:"cache_write_tokens"`
-	OutputTokens     int64 `json:"output_tokens"`
+	// CacheWriteClassedTokens are the cache writes the provider named a
+	// lifetime for, and CacheWriteLongTokens those of them kept an hour or
+	// longer, which providers charge more for. Both are part of
+	// CacheWriteTokens.
+	CacheWriteClassedTokens int64 `json:"cache_write_classed_tokens,omitempty"`
+	CacheWriteLongTokens    int64 `json:"cache_write_long_tokens,omitempty"`
+	OutputTokens            int64 `json:"output_tokens"`
 	// HitRate is cache-read tokens as a share of all input tokens, 0-1.
 	HitRate float64 `json:"hit_rate"`
 }
@@ -66,6 +72,8 @@ func (t *Totals) add(o Totals) {
 	t.UncachedTokens += o.UncachedTokens
 	t.CacheReadTokens += o.CacheReadTokens
 	t.CacheWriteTokens += o.CacheWriteTokens
+	t.CacheWriteClassedTokens += o.CacheWriteClassedTokens
+	t.CacheWriteLongTokens += o.CacheWriteLongTokens
 	t.OutputTokens += o.OutputTokens
 }
 
@@ -178,13 +186,20 @@ type account struct {
 	buckets                     [hourBuckets]bucket
 }
 
-// dayAccount is one credential's persisted tally for one day.
+// dayAccount is one persisted tally for one day: a credential's, a model's
+// (modelKey), or one model's on one credential (useKey).
 type dayAccount struct {
 	AuthIndex    string `json:"auth_index"`
 	Provider     string `json:"provider"`
 	Totals       Totals `json:"totals"`
 	Moves        int64  `json:"moves"`
 	ResentTokens int64  `json:"resent_tokens"`
+	// Started counts the conversations that began on the credential that
+	// day, leaving out the ones another conversation spawned.
+	Started int64 `json:"started,omitempty"`
+	// AuthID and Model are set on a tally kept under a useKey.
+	AuthID string `json:"auth_id,omitempty"`
+	Model  string `json:"model,omitempty"`
 }
 
 // stream is one model's requests within a conversation. Caches are per
@@ -296,12 +311,20 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		CacheWriteTokens: in.CacheWriteTokens,
 		OutputTokens:     detail.TokenBreakdown.Output.TotalTokens,
 	}
+	written := writtenBy(detail)
+	for life, tokens := range written {
+		one.CacheWriteClassedTokens += tokens
+		if life >= int64(time.Hour/time.Second) {
+			one.CacheWriteLongTokens += tokens
+		}
+	}
+	one.CacheWriteClassedTokens = min(one.CacheWriteClassedTokens, one.CacheWriteTokens)
+	one.CacheWriteLongTokens = min(one.CacheWriteLongTokens, one.CacheWriteClassedTokens)
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	model := strings.TrimSpace(record.Model)
-	written := writtenBy(detail)
 	acct := t.accounts[record.AuthID]
 	if acct == nil {
 		acct = &account{authID: record.AuthID}
@@ -319,6 +342,11 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 	byModel := t.dayLocked(date, modelKey(record.Provider, model))
 	byModel.Provider = record.Provider
 	byModel.Totals.add(one)
+	// And once more by model on this credential: what an account's use
+	// would have cost depends on which models it served.
+	both := t.dayLocked(date, useKey(record.AuthID, model))
+	both.AuthID, both.AuthIndex, both.Provider, both.Model = record.AuthID, record.AuthIndex, record.Provider, model
+	both.Totals.add(one)
 	t.dirtyDays[date] = true
 	minute := at.Unix() / 60
 	slot := &acct.buckets[minute%hourBuckets]
@@ -332,14 +360,21 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		t.noteWrittenLocked(record.Provider, model, nil, written)
 		return
 	}
+	parent := strings.TrimSpace(record.ParentSessionID)
+	if parent == sessionID {
+		parent = ""
+	}
 	s := t.sessions[sessionID]
 	if s == nil {
 		t.evictLocked(at)
 		s = &session{ID: sessionID, Provider: record.Provider, Models: make(map[string]*stream), StartedAt: at}
 		t.sessions[sessionID] = s
+		if parent == "" {
+			day.Started++
+		}
 	}
 	t.dirtySessions = true
-	if parent := strings.TrimSpace(record.ParentSessionID); parent != "" && parent != sessionID {
+	if parent != "" {
 		s.Parent = parent
 	}
 	s.Total.add(one)
@@ -678,32 +713,9 @@ func (t *Tracker) evictLocked(now time.Time) {
 // active conversations (all held ones when limit is not positive). Days no
 // longer in memory are read from the KV store.
 func (t *Tracker) Report(ctx context.Context, now time.Time, limit, days int) Report {
-	if days < 1 {
-		days = 1
-	}
-	if days > maxReportDays {
-		days = maxReportDays
-	}
-	dates := make([]string, 0, days)
-	for i := days - 1; i >= 0; i-- {
-		dates = append(dates, dateOf(now.AddDate(0, 0, -i)))
-	}
+	dates, byDate, persisted := t.loadRange(ctx, now, days)
 
 	t.mu.Lock()
-	byDate := make(map[string]map[string]dayAccount, len(dates))
-	var missing []string
-	for _, date := range dates {
-		held, ok := t.days[date]
-		if !ok {
-			missing = append(missing, date)
-			continue
-		}
-		copied := make(map[string]dayAccount, len(held))
-		for id, day := range held {
-			copied[id] = *day
-		}
-		byDate[date] = copied
-	}
 	hours := make(map[string]Totals, len(t.accounts))
 	identity := make(map[string]account, len(t.accounts))
 	currentMinute := now.Unix() / 60
@@ -723,8 +735,6 @@ func (t *Tracker) Report(ctx context.Context, now time.Time, limit, days int) Re
 	}
 	t.mu.Unlock()
 
-	persisted := loadDays(ctx, missing, byDate)
-
 	report := Report{
 		GeneratedAt:   now.UTC(),
 		FromDate:      dates[0],
@@ -741,6 +751,9 @@ func (t *Tracker) Report(ctx context.Context, now time.Time, limit, days int) Re
 	models := make(map[string]*ModelReport)
 	for _, date := range dates {
 		for id, day := range byDate[date] {
+			if strings.HasPrefix(id, useKeyPrefix) {
+				continue
+			}
 			if provider, model, isModel := splitModelKey(id); isModel {
 				entry := models[id]
 				if entry == nil {

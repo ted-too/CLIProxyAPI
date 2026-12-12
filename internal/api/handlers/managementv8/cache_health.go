@@ -48,21 +48,9 @@ func (h *Handler) GetCacheHealth(c *gin.Context) {
 		days = parsed
 	}
 	report := cachehealth.Default().Report(c.Request.Context(), time.Now(), limit, days)
-	if h != nil && h.authManager != nil {
-		labels := make(map[string]string)
-		for _, auth := range h.authManager.List() {
-			if auth == nil {
-				continue
-			}
-			if _, value := auth.AccountInfo(); strings.TrimSpace(value) != "" {
-				labels[auth.ID] = strings.TrimSpace(value)
-			} else if label := strings.TrimSpace(auth.Label); label != "" {
-				labels[auth.ID] = label
-			}
-		}
-		for i := range report.Accounts {
-			report.Accounts[i].Label = labels[report.Accounts[i].AuthID]
-		}
+	labels := h.accountLabels()
+	for i := range report.Accounts {
+		report.Accounts[i].Label = labels[report.Accounts[i].AuthID]
 	}
 	c.JSON(http.StatusOK, report)
 }

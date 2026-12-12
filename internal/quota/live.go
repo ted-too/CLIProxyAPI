@@ -133,6 +133,9 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 	copy(windows, snapshot.Windows)
 	held := t.heldWorkLocked(authID, now)
 	snapshot.EndsAt, snapshot.EndsSet = t.endLocked(authID)
+	if cost, set := t.costs[authID]; set {
+		snapshot.MonthlyCost = &cost
+	}
 	if read, known := t.subscriptions[authID]; known && !read.Subscription.empty() {
 		subscription := read.Subscription
 		snapshot.Subscription = &subscription

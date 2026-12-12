@@ -62,7 +62,9 @@ type Tracker struct {
 	ends                  map[string]time.Time
 	subscriptions         map[string]subscriptionRead
 	subscriptionAttempted map[string]time.Time
-	onModels              func(provider string)
+	// costs are what the owner pays for each credential a month; see costs.go.
+	costs    map[string]float64
+	onModels func(provider string)
 	// peers maps every enabled credential to its provider.
 	peers map[string]string
 	// live, mix, serves and release back the hold for work only one account
@@ -103,6 +105,7 @@ func NewTracker(sources ...Source) *Tracker {
 		ends:                  make(map[string]time.Time),
 		subscriptions:         make(map[string]subscriptionRead),
 		subscriptionAttempted: make(map[string]time.Time),
+		costs:                 make(map[string]float64),
 		peers:                 make(map[string]string),
 		live:                  make(map[string]map[string]map[string]time.Time),
 		mix:                   make(map[string]*workMix),
@@ -157,6 +160,7 @@ func (t *Tracker) Start(ctx context.Context) {
 		t.restoreScopes(ctx)
 		t.restoreSizes(ctx)
 		t.restoreEnds(ctx)
+		t.restoreCosts(ctx)
 		t.startHistory(ctx)
 		first := make(chan struct{})
 		go func() {

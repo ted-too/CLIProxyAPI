@@ -329,6 +329,46 @@ The cache report serves the evidence as `cache_lifetimes[]`: `provider`,
 
 Code: `internal/cachehealth/lifetime.go`, `internal/cachehealth/lapse.go`.
 
+### Usage and what it was worth
+
+The day tallies the cache report reads also say how much was used, so the hub
+can report tokens by day, provider, model and account for up to 90 days. The
+accounts are subscriptions and nothing is billed by the token, so the cost it
+reports is what the same tokens would have cost at list prices. Set against
+what an account costs a month, that says what the subscription returned.
+
+Prices are LiteLLM's published list, the same one T3 Code reads
+(`model_prices_and_context_window.json` in `BerriAI/litellm`). The hub reads it
+only when the usage report is asked for, at most once a day, and once more for
+each model the list does not name, in case the list was read before the model
+came out. The parsed list is kept in the KV store, so a restart or an
+unreachable GitHub leaves the last prices in place. A model takes the price
+under its own name, else its maker's, and the reasoning level or context
+variant on the end of the hub's name for it is dropped. A model the list does
+not have is counted and costs nothing. The list's batch, priority and
+large-prompt prices are not used, because a day's tally does not say which
+requests they applied to.
+
+Three things are tallied for this that were not before, all from 2026-12-12:
+
+- Cache writes by the lifetime the provider named. Providers charge more for a
+  write kept an hour than for a short one. Writes with no named lifetime, which
+  is every write from before that date, are split the way the model's named
+  writes have been.
+- Each model's tokens on each account. An account's cost depends on which
+  models it served. For use from before that date, and for the earlier part of
+  that day, an account's tokens are priced at the mix of models its provider
+  served that day, and the account is marked `estimated`.
+- How many conversations began each day, leaving out the ones another
+  conversation spawned.
+
+What an account costs a month is the owner's to say
+(`PUT /v8/management/routing/quota/cost`). No provider reports a price and
+none is read from a plan's name. Routing does not use it.
+
+Code: `internal/usagereport`, `internal/prices`, `internal/cachehealth/usage.go`,
+`internal/quota/costs.go`.
+
 ### Recent problems
 
 `internal/problems` is a usage plugin that keeps a short list of what went
@@ -485,6 +525,14 @@ models differently, so accounts that carried different work can differ either
 way. Setting a size leaves the measure alone; old evidence is halved past
 200% of movement, so a changed plan shows within a few weeks.
 
+### `PUT /v8/management/routing/quota/cost`
+
+Body: `{"auth_index": "...", "monthly_cost": 200}` in US dollars. Zero is a
+free account, and a null or missing `monthly_cost` clears it. It is kept in
+the KV store with no expiry and comes back as `accounts[].monthly_cost` in the
+quota report. The usage report sets it against what the account's use was
+worth.
+
 ### `GET /v8/management/routing/quota/history`
 
 Query: `days` (default 14, max 35). Asks no provider.
@@ -520,6 +568,31 @@ Token totals carry `requests`, `input_tokens`, `uncached_tokens`,
 `verdict` is `healthy`, `moved` or `rewriting`. `rewriting` needs two or more
 unexplained cold turns and is only given for providers that report cache
 writes. `cache_reporting` is `read_write`, `read_only` or `none`.
+
+### `GET /v8/management/observability/usage`
+
+Query: `days` (default 7, max 90), counted in UTC days ending today. Asks no
+provider.
+
+Every level carries the same figures: `requests`, `tokens` (`input` sent
+uncached, `cache_read`, `cache_write`, `output`, `total`), `cost` in US
+dollars at list prices, split the same way, `cache_savings` (what the cache
+reads would have cost more as plain input) and `unpriced_tokens` (tokens of
+models the price list does not name).
+
+| Field | Meaning |
+|---|---|
+| `from_date`, `to_date` | The days covered. |
+| `prices` | `source`, `fetched_at`, and `error` when the latest read of the list failed. With no `fetched_at` there are no prices and every cost is zero. |
+| `total`, `conversations` | The whole range, and how many conversations began in it. |
+| `days[]` | One entry per day, used or not: `date`, the figures, `conversations` and `providers[]` for that day. |
+| `providers[]` | `provider`, the figures, `conversations`. |
+| `models[]` | `provider`, `model`, `priced`, the figures, and `days[]` for the days it was used. |
+| `accounts[]` | `auth_index`, `provider`, `label`, the figures, `conversations`, `first_date`, `days[]`, `estimated`, and once the owner has set a price `monthly_cost` and `plan_cost`. |
+
+`plan_cost` is the monthly price over the days from the account's first use in
+the range to the range's end. `estimated` is set when part of an account's
+cost is priced at its provider's mix of models rather than its own.
 
 ### `GET /v8/management/providers`
 
