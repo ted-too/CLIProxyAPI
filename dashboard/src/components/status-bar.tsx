@@ -5,7 +5,6 @@ import {
   CircleHelp,
   LoaderCircle,
   LogIn,
-  PackageSearch,
   PiggyBank,
   RotateCw,
   ServerCrash,
@@ -24,7 +23,6 @@ import { failingNow } from "@/lib/activity";
 import { ApiError } from "@/lib/api";
 import { maskLabel, parseTime, providerName, shortWhen } from "@/lib/format";
 import { useHubInfo } from "@/lib/hub-info";
-import { unknownModels } from "@/lib/providers";
 import { activityQuery, credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import { useNow } from "@/lib/use-now";
@@ -48,8 +46,6 @@ type Item = {
   provider?: string;
   href?: string;
   activity?: boolean;
-  /** Dealt with by looking at what the providers offer. */
-  models?: boolean;
 };
 
 // The same height and type as the page's other buttons. In a narrow bar a chip is its icon and count.
@@ -129,21 +125,6 @@ export function StatusBar() {
         activity: true,
       },
       `${count} ${problemKind(kind).plural}`,
-    );
-  }
-
-  // A model a client keeps asking for that no account offers.
-  for (const model of unknownModels(activity.data?.problems ?? [], now)) {
-    add(
-      {
-        key: "unknown-model",
-        tone: "warning",
-        Icon: PackageSearch,
-        label: "Unknown model",
-        what: "Asked for, not offered",
-        models: true,
-      },
-      model,
     );
   }
 
@@ -359,13 +340,6 @@ function Chip({ item, children }: { item: Item; children: ReactNode }) {
   if (item.activity) {
     return (
       <Link to="/activity" search={{ show: "failures", since: 1 }} className={CHIP}>
-        {children}
-      </Link>
-    );
-  }
-  if (item.models) {
-    return (
-      <Link to="/accounts" search={{ models: "open" }} className={CHIP}>
         {children}
       </Link>
     );

@@ -733,16 +733,6 @@ function ProblemRow({
           {cause.label}
         </Pill>
       )}
-      {unknown && back === 0 && (
-        <Link
-          to="/accounts"
-          search={{ models: "open" }}
-          className="link-more inline-flex shrink-0 items-center gap-1 no-underline"
-        >
-          Models
-          <ArrowRight aria-hidden size={12} />
-        </Link>
-      )}
       {!moved && back > 0 && (
         <Pill
           tone={back === problem.count ? "good" : "neutral"}

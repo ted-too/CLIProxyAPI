@@ -374,12 +374,14 @@ replace it.
   no reader for the provider), "Model list failing" (an account whose limits
   were read still has no model list), and one per kind of failure that did
   not recover in the last hour, which links to Activity. A "Models" row at
-  the foot opens the list of what the hub offers: id, context size, and one
-  word where it applies ("New" for a model its accounts began listing in the
-  last 14 days, "1 account", "Unconfirmed" for a catalogue model no account
-  lists). Clicking a model copies its id. A request for a model
-  nobody offers is an "Unknown model" line on Activity and a chip in the
-  status bar; both link here with the lists open (`?models=open`).
+  the foot opens the list of what the hub offers; it is closed until opened.
+  Each model shows its id and context size (none for a model with no
+  context window, such as an image model), and one word where it applies:
+  "New" for a model its accounts began listing in the last 14 days, and
+  "1 account". A catalogue model no account lists says so in its tip only.
+  Clicking a model copies its id. A request for a model nobody offers is an
+  "Unknown model" line on Activity. It is not in the status bar, which only
+  holds what the owner can act on.
 
 Each kind of data has one home: limits on Quota, conversations on Activity,
 cache totals on Cache, account state on Accounts. Other pages show a summary

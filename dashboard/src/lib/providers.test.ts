@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  contextSize,
-  modelMark,
-  newModels,
-  providerIssues,
-  sortedModels,
-  unknownModels,
-} from "./providers";
+import { contextSize, modelMark, newModels, providerIssues, sortedModels } from "./providers";
 import type { Problem, ProviderModel, ProviderReport } from "./types";
 
 const NOW = Date.parse("2026-12-12T12:00:00Z");
@@ -125,19 +118,6 @@ describe("providerIssues", () => {
       { kind: "failing", problem: "overloaded", count: 5 },
       { kind: "failing", problem: "auth", count: 2 },
     ]);
-  });
-});
-
-describe("unknownModels", () => {
-  it("lists models asked for in the last hour that are still not offered", () => {
-    const problems = [
-      problem({ kind: "unknown_model", provider: "", model: "gpt-6.3-astra", last_at: ago(20) }),
-      problem({ kind: "unknown_model", provider: "", model: "gpt-7", last_at: ago(2) }),
-      problem({ kind: "unknown_model", provider: "", model: "served-now", recovered: 3 }),
-      problem({ kind: "unknown_model", provider: "", model: "yesterday", last_at: ago(600) }),
-      problem({ kind: "auth", model: "gpt-6-astra" }),
-    ];
-    expect(unknownModels(problems, NOW)).toEqual(["gpt-7", "gpt-6.3-astra"]);
   });
 });
 

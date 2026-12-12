@@ -6,7 +6,7 @@ import { shortWhen } from "@/lib/format";
 import { contextSize, modelMark, newModels, sortedModels, type ModelMark } from "@/lib/providers";
 import type { ProviderModel, ProviderReport } from "@/lib/types";
 
-/** The word beside a model that sets it apart. */
+/** The word beside a model that sets it apart. A model no account lists has none: its tip says so. */
 function MarkWord({ mark }: { mark: ModelMark | null }) {
   if (mark === "new")
     return (
@@ -16,8 +16,6 @@ function MarkWord({ mark }: { mark: ModelMark | null }) {
       </span>
     );
   if (mark === "only") return <span className="truncate text-xs text-ink-subtle">1 account</span>;
-  if (mark === "unlisted")
-    return <span className="truncate text-xs text-ink-subtle">Unconfirmed</span>;
   return null;
 }
 

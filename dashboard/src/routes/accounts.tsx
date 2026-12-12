@@ -64,14 +64,11 @@ import { useSession } from "@/lib/session";
 import type { Credential, QuotaAccount, QuotaWindow } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 
-/** `models: "open"` arrives with every provider's model list open. */
-type Search = { focus?: string; models?: "open" };
+type Search = { focus?: string };
 
 export const Route = createFileRoute("/accounts")({
-  validateSearch: (search: Record<string, unknown>): Search => ({
-    ...(typeof search["focus"] === "string" ? { focus: search["focus"] } : {}),
-    ...(search["models"] === "open" ? { models: "open" as const } : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>): Search =>
+    typeof search["focus"] === "string" ? { focus: search["focus"] } : {},
   component: AccountsPage,
 });
 
@@ -92,13 +89,11 @@ function AccountsPage() {
   const [managing, setManaging] = useState<string | null>(null);
   /** A sign-in in progress: the accounts there before it, and the one being signed in again, if any. */
   const [signIn, setSignIn] = useState<{ before: string[]; renewing?: Credential } | null>(null);
-  const { focus, models: modelsSearch } = Route.useSearch();
+  const { focus } = Route.useSearch();
   const offered = useQuery(providersQuery);
   const activity = useQuery(activityQuery());
-  /** The providers whose model list is open, or all of them when the link said so. */
-  const [openModels, setOpenModels] = useState<Set<string> | "all">(
-    modelsSearch === "open" ? "all" : new Set(),
-  );
+  /** The providers whose model list is open. Every list starts closed. */
+  const [openModels, setOpenModels] = useState<Set<string>>(new Set());
   const reload = useCallback(
     () => client.invalidateQueries({ queryKey: credentialsQuery.queryKey }),
     [client],
@@ -246,7 +241,7 @@ function AccountsPage() {
           const issues = report
             ? providerIssues(report, activity.data?.problems ?? [], read, now)
             : [];
-          const modelsOpen = openModels === "all" || openModels.has(provider);
+          const modelsOpen = openModels.has(provider);
           return (
             <section
               key={provider}
@@ -289,7 +284,7 @@ function AccountsPage() {
                   now={now}
                   open={modelsOpen}
                   onToggle={() => {
-                    const next = new Set(openModels === "all" ? providers : openModels);
+                    const next = new Set(openModels);
                     if (modelsOpen) next.delete(provider);
                     else next.add(provider);
                     setOpenModels(next);

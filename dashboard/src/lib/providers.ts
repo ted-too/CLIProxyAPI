@@ -81,19 +81,6 @@ export function providerIssues(
   return issues;
 }
 
-/** Models clients asked for in the last hour that no account offers, most recent first. */
-export function unknownModels(problems: Problem[], now: number): string[] {
-  const seen = new Set<string>();
-  for (const problem of problems.toSorted(
-    (a, b) => Date.parse(b.last_at) - Date.parse(a.last_at),
-  )) {
-    if (problem.kind !== "unknown_model" || !problem.model) continue;
-    if (now - Date.parse(problem.last_at) > HOUR || unrecovered(problem) === 0) continue;
-    seen.add(problem.model);
-  }
-  return [...seen];
-}
-
 /** A context window in as few characters as it takes: "272K", "1M". */
 export function contextSize(tokens: number | undefined): string {
   if (!tokens) return "";
