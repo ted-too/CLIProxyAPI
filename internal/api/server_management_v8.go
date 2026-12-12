@@ -50,6 +50,7 @@ func (s *Server) registerManagementV8Routes() {
 	v8.GET("/observability/cache", mgmtV8.GetCacheHealth)
 	v8.GET("/observability/activity", mgmtV8.GetActivity)
 	v8.GET("/observability/usage", mgmtV8.GetUsage)
+	v8.PUT("/observability/usage/price", mgmtV8.PutUsagePrice)
 	v8.GET("/providers", mgmtV8.GetProviders)
 	v8.POST("/routing/conversations/release", mgmtV8.ReleaseConversation)
 	v8.GET("/routing/model-definitions/:channel", s.mgmt.GetStaticModelDefinitions)

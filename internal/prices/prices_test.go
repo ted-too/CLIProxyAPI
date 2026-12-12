@@ -113,6 +113,75 @@ func TestTheBookPricesModelsFromThePublishedList(t *testing.T) {
 	}
 }
 
+func TestTheOwnerCanPriceAModelThemselves(t *testing.T) {
+	var reads atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		_, _ = io.WriteString(w, listFixture)
+	}))
+	defer server.Close()
+	book := NewBook(server.URL, nil)
+	ctx := context.Background()
+	book.Table(ctx, nil)
+
+	mine := Rates{Input: 1e-06, Output: 2e-06, CacheRead: 1e-07, CacheWrite: 1e-06, CacheWriteLong: 1e-06}
+	if errSet := book.SetOwn(ctx, " GPT-7[1m] ", &mine); errSet != nil {
+		t.Fatal(errSet)
+	}
+	// The price holds for the model under any context variant or reasoning
+	// level, and the table says it is the owner's. The list is not read
+	// again for a model the owner priced.
+	table := book.Table(ctx, []string{"gpt-7-high"})
+	for _, name := range []string{"gpt-7", "gpt-7-high", "GPT-7(low)"} {
+		if rates, own := table.Own(name); !own || rates != mine {
+			t.Fatalf("%s: %+v %v", name, rates, own)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if reads.Load() != 1 {
+		t.Fatalf("the list was read for a model the owner priced: reads=%d", reads.Load())
+	}
+	// It comes before the list's price for a model the list has, and a
+	// model the owner did not price keeps the list's.
+	if errSet := book.SetOwn(ctx, "claude-opus-5-5", &mine); errSet != nil {
+		t.Fatal(errSet)
+	}
+	table = book.Table(ctx, nil)
+	if rates, _ := table.Rates("claude-opus-5-5"); rates != mine {
+		t.Fatalf("the owner's price did not come first: %+v", rates)
+	}
+	if rates, own := table.Own("gemini-4-neon"); own || rates.Input != 3e-06 {
+		t.Fatalf("a model the owner did not price: %+v %v", rates, own)
+	}
+	if held := book.Own(ctx); len(held) != 2 || held["gpt-7"] != mine {
+		t.Fatalf("held %+v", held)
+	}
+
+	// Taking a price away gives the model back to the list.
+	if errSet := book.SetOwn(ctx, "claude-opus-5-5", nil); errSet != nil {
+		t.Fatal(errSet)
+	}
+	if rates, own := book.Table(ctx, nil).Own("claude-opus-5-5"); own || rates.Input != 4e-06 {
+		t.Fatalf("after clearing: %+v %v", rates, own)
+	}
+	if errSet := book.SetOwn(ctx, "gpt-7", nil); errSet != nil {
+		t.Fatal(errSet)
+	}
+	if _, ok := book.Table(ctx, nil).Rates("gpt-7"); ok {
+		t.Fatal("a cleared price still priced the model")
+	}
+
+	// No model, a negative price and an absurd one are refused.
+	if errSet := book.SetOwn(ctx, "  ", &mine); errSet == nil {
+		t.Fatal("a price for no model was taken")
+	}
+	for _, bad := range []Rates{{Input: -1e-06}, {Output: 2}} {
+		if errSet := book.SetOwn(ctx, "gpt-7", &bad); errSet == nil {
+			t.Fatalf("%+v was taken", bad)
+		}
+	}
+}
+
 func waitFor(t *testing.T, done func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

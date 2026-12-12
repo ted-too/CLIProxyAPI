@@ -96,3 +96,48 @@ func (h *Handler) accountLabels() map[string]string {
 	}
 	return labels
 }
+
+// PutUsagePrice records the owner's price for a model, used before the
+// price list's. It is for a model the list does not name, or names wrongly;
+// nothing needs one.
+//
+// Body: {"model": "...", "input": 3, "output": 15, "cache_read": 0.3,
+// "cache_write": 3.75}, in US dollars a million tokens. A cache price left
+// out is the input price. With no input and no output the model's price is
+// taken away again.
+func (h *Handler) PutUsagePrice(c *gin.Context) {
+	var body struct {
+		Model      string   `json:"model"`
+		Input      *float64 `json:"input"`
+		Output     *float64 `json:"output"`
+		CacheRead  *float64 `json:"cache_read"`
+		CacheWrite *float64 `json:"cache_write"`
+	}
+	if errBind := c.ShouldBindJSON(&body); errBind != nil || strings.TrimSpace(body.Model) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "model is required, and each price must be a number or null"})
+		return
+	}
+	var rates *prices.Rates
+	switch {
+	case body.Input == nil && body.Output == nil:
+	case body.Input == nil || body.Output == nil:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a price needs both input and output"})
+		return
+	default:
+		const million = 1e6
+		rates = &prices.Rates{Input: *body.Input / million, Output: *body.Output / million}
+		rates.CacheRead, rates.CacheWrite = rates.Input, rates.Input
+		if body.CacheRead != nil {
+			rates.CacheRead = *body.CacheRead / million
+		}
+		if body.CacheWrite != nil {
+			rates.CacheWrite = *body.CacheWrite / million
+		}
+		rates.CacheWriteLong = rates.CacheWrite
+	}
+	if errSet := prices.Default().SetOwn(c.Request.Context(), body.Model, rates); errSet != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errSet.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}

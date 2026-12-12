@@ -45,9 +45,13 @@ type Figures struct {
 	// CacheSavings is how much more the cache reads would have cost sent as
 	// plain input.
 	CacheSavings float64 `json:"cache_savings"`
-	// UnpricedTokens are the tokens of models the price list does not name.
-	// They are counted in Tokens and add nothing to Cost.
+	// UnpricedTokens are the tokens of models nobody has a price for. They
+	// are counted in Tokens and add nothing to Cost.
 	UnpricedTokens int64 `json:"unpriced_tokens,omitempty"`
+	// EstimatedCost is the part of Cost.Total that is not from a model's own
+	// prices: use with no model on record, valued at what its provider's
+	// models cost on average.
+	EstimatedCost float64 `json:"estimated_cost,omitempty"`
 }
 
 func (f *Figures) add(o Figures) {
@@ -62,13 +66,14 @@ func (f *Figures) add(o Figures) {
 	f.Cost.Output += o.Cost.Output
 	f.CacheSavings += o.CacheSavings
 	f.UnpricedTokens += o.UnpricedTokens
+	f.EstimatedCost += o.EstimatedCost
 }
 
 // sum fills in the totals and rounds money to a millionth of a dollar.
 func (f Figures) sum() Figures {
 	f.Tokens.Total = f.Tokens.Input + f.Tokens.CacheRead + f.Tokens.CacheWrite + f.Tokens.Output
 	f.Cost.Total = f.Cost.Input + f.Cost.CacheRead + f.Cost.CacheWrite + f.Cost.Output
-	for _, value := range []*float64{&f.Cost.Input, &f.Cost.CacheRead, &f.Cost.CacheWrite, &f.Cost.Output, &f.Cost.Total, &f.CacheSavings} {
+	for _, value := range []*float64{&f.Cost.Input, &f.Cost.CacheRead, &f.Cost.CacheWrite, &f.Cost.Output, &f.Cost.Total, &f.CacheSavings, &f.EstimatedCost} {
 		*value = math.Round(*value*1e6) / 1e6
 	}
 	return f
@@ -100,12 +105,25 @@ type Provider struct {
 // Model is one model's share.
 type Model struct {
 	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	// Priced is false when the price list does not name the model.
+	// Model is empty for use with no model on record.
+	Model string `json:"model"`
+	// Priced is false when neither the price list nor the owner names the
+	// model.
 	Priced bool `json:"priced"`
+	// OwnPrice is the owner's price for the model, when that is the one it
+	// is valued at.
+	OwnPrice *PerMillion `json:"own_price,omitempty"`
 	Figures
 	// Days are the days it was used on, oldest first.
 	Days []DayFigures `json:"days"`
+}
+
+// PerMillion are a model's prices in US dollars a million tokens.
+type PerMillion struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cache_read"`
+	CacheWrite float64 `json:"cache_write"`
 }
 
 // Account is one credential's share.
@@ -119,7 +137,7 @@ type Account struct {
 	// Estimated is set when some of the cost is not from the account's own
 	// models: tallies by model on each account began on 2026-12-12, and
 	// what an account used before that is priced at the mix of models its
-	// provider served that day.
+	// provider served that day. EstimatedCost is that part.
 	Estimated bool `json:"estimated,omitempty"`
 	// MonthlyCost is what the owner said the account costs a month, and
 	// PlanCost that price over PlanDays. Both are absent until the owner
@@ -196,6 +214,17 @@ func Build(in Inputs) Report {
 	firstDay := make(map[string]int)
 	// unpricedDays counts, for each account, the days none of its use had a price.
 	unpricedDays := make(map[string]int)
+	// Use with no model on record is valued at what its provider's models
+	// cost on average over the range. With none of those it stays unpriced.
+	average := in.average()
+	value := func(provider, model string, t cachehealth.Totals) (Figures, bool) {
+		if mix := average[provider]; model == "" && mix != nil {
+			figures := atMix(t, mix)
+			figures.Requests = t.Requests
+			return figures, true
+		}
+		return in.price(provider, model, t)
+	}
 
 	for index, day := range in.Days {
 		out := Day{Date: day.Date, Providers: []Provider{}}
@@ -205,7 +234,7 @@ func Build(in Inputs) Report {
 		rest := make(map[modelKey]cachehealth.Totals, len(day.Models))
 		for _, tally := range withUnrecorded(day) {
 			key := modelKey{tally.Provider, tally.Model}
-			figures, priced := in.price(tally.Provider, tally.Model, tally.Totals)
+			figures, priced := value(tally.Provider, tally.Model, tally.Totals)
 			report.Total.add(figures)
 			out.Figures.add(figures)
 			provider := providers[tally.Provider]
@@ -223,6 +252,10 @@ func Build(in Inputs) Report {
 			model := models[key]
 			if model == nil {
 				model = &Model{Provider: tally.Provider, Model: tally.Model, Priced: priced, Days: []DayFigures{}}
+				if own, set := in.Prices.Own(tally.Model); set {
+					model.OwnPrice = &PerMillion{Input: perMillion(own.Input), Output: perMillion(own.Output),
+						CacheRead: perMillion(own.CacheRead), CacheWrite: perMillion(own.CacheWrite)}
+				}
 				models[key] = model
 			}
 			model.Figures.add(figures)
@@ -233,7 +266,7 @@ func Build(in Inputs) Report {
 		exact := make(map[string]*Figures)
 		counted := make(map[string]cachehealth.Totals)
 		for _, tally := range day.AccountModels {
-			figures, _ := in.price(tally.Provider, tally.Model, tally.Totals)
+			figures, _ := value(tally.Provider, tally.Model, tally.Totals)
 			if exact[tally.AuthID] == nil {
 				exact[tally.AuthID] = &Figures{}
 			}
@@ -244,7 +277,7 @@ func Build(in Inputs) Report {
 		}
 		restOf := make(map[string]*Figures)
 		for key, totals := range rest {
-			figures, _ := in.price(key.provider, key.model, totals)
+			figures, _ := value(key.provider, key.model, totals)
 			if restOf[key.provider] == nil {
 				restOf[key.provider] = &Figures{}
 			}
@@ -371,8 +404,34 @@ func (in Inputs) price(provider, model string, t cachehealth.Totals) (Figures, b
 	return figures, true
 }
 
-// atMix values tokens at the average prices of mix, for an account's use
-// that was not tallied by model.
+// perMillion turns a price a token into one a million tokens, without the
+// noise the multiplying leaves.
+func perMillion(rate float64) float64 { return math.Round(rate*1e12) / 1e6 }
+
+// average is what each provider's priced models cost over the whole range,
+// kind by kind.
+func (in Inputs) average() map[string]*Figures {
+	average := make(map[string]*Figures)
+	for _, day := range in.Days {
+		for _, tally := range day.Models {
+			if tally.Model == "" {
+				continue
+			}
+			figures, priced := in.price(tally.Provider, tally.Model, tally.Totals)
+			if !priced {
+				continue
+			}
+			if average[tally.Provider] == nil {
+				average[tally.Provider] = &Figures{}
+			}
+			average[tally.Provider].add(figures)
+		}
+	}
+	return average
+}
+
+// atMix values tokens at the average prices of mix, for use that was not
+// tallied by model. All of what it comes to is an estimate.
 func atMix(t cachehealth.Totals, mix *Figures) Figures {
 	figures := Figures{Tokens: tokensOf(t)}
 	figures.Tokens.Total = 0
@@ -391,6 +450,7 @@ func atMix(t cachehealth.Totals, mix *Figures) Figures {
 		CacheWrite: each(t.CacheWriteTokens, mix.Tokens.CacheWrite, mix.Cost.CacheWrite),
 		Output:     each(t.OutputTokens, mix.Tokens.Output, mix.Cost.Output),
 	}
+	figures.EstimatedCost = figures.Cost.Input + figures.Cost.CacheRead + figures.Cost.CacheWrite + figures.Cost.Output
 	figures.CacheSavings = each(t.CacheReadTokens, mix.Tokens.CacheRead, mix.CacheSavings)
 	mixTokens := mix.Tokens.Input + mix.Tokens.CacheRead + mix.Tokens.CacheWrite + mix.Tokens.Output
 	figures.UnpricedTokens = int64(each(tokensOf(t).Total, mixTokens, float64(mix.UnpricedTokens)))
@@ -400,8 +460,7 @@ func atMix(t cachehealth.Totals, mix *Figures) Figures {
 // withUnrecorded returns the day's tallies by model, with one more for each
 // provider whose accounts used more than its models account for. Tallies by
 // model began a day after tallies by account, so the first day has use with
-// no model on record. It goes under an empty model name, which has no
-// price: it is counted and costs nothing.
+// no model on record. It goes under an empty model name.
 func withUnrecorded(day cachehealth.UsageDay) []cachehealth.UsageTally {
 	used := make(map[string]cachehealth.Totals)
 	for _, tally := range day.Accounts {

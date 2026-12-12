@@ -154,33 +154,66 @@ func TestAnAccountNotTalliedByModelIsPricedAtItsProvidersMix(t *testing.T) {
 	}
 }
 
-func TestUseWithNoModelOnRecordIsCountedAndNotPriced(t *testing.T) {
+func TestUseWithNoModelOnRecordIsValuedAtItsProvidersAverage(t *testing.T) {
 	million := int64(1_000_000)
-	// The account used 5M that day and only 2M of it was tallied by model.
+	// On the first day nothing was tallied by model. On the second, Claude
+	// served 1M of input on the big model and 3M on the small one, $13 for
+	// 4M, and 1M of output on the small one for $5.
 	report := Build(Inputs{
 		Prices: table,
-		Days: []cachehealth.UsageDay{{Date: "2026-12-10",
-			Accounts: []cachehealth.UsageTally{
-				{AuthID: "one", AuthIndex: "idx-one", Provider: "claude", Totals: cachehealth.Totals{Requests: 5, UncachedTokens: 5 * million}},
-			},
-			Models: []cachehealth.UsageTally{
-				{Provider: "claude", Model: "small", Totals: cachehealth.Totals{Requests: 2, UncachedTokens: 2 * million}},
-			},
-		}},
+		Days: []cachehealth.UsageDay{
+			{Date: "2026-12-10", Accounts: []cachehealth.UsageTally{
+				{AuthID: "one", AuthIndex: "idx-one", Provider: "claude", Totals: cachehealth.Totals{Requests: 5, UncachedTokens: 8 * million, OutputTokens: 2 * million}},
+				{AuthID: "other", AuthIndex: "idx-other", Provider: "codex", Totals: cachehealth.Totals{Requests: 1, UncachedTokens: million}},
+			}},
+			{Date: "2026-12-11",
+				Accounts: []cachehealth.UsageTally{
+					{AuthID: "one", AuthIndex: "idx-one", Provider: "claude", Totals: cachehealth.Totals{Requests: 4, UncachedTokens: 4 * million, OutputTokens: million}},
+				},
+				Models: []cachehealth.UsageTally{
+					{Provider: "claude", Model: "big", Totals: cachehealth.Totals{Requests: 1, UncachedTokens: million}},
+					{Provider: "claude", Model: "small", Totals: cachehealth.Totals{Requests: 3, UncachedTokens: 3 * million, OutputTokens: million}},
+				}},
+		},
+		MonthlyCost: func(string) (float64, bool) { return 304.375, true },
 	})
-	// The other 3M are in the totals, under no model, at no cost.
-	if total := report.Total; total.Tokens.Total != 5*million || total.Requests != 5 || !near(total.Cost.Total, 2) || total.UnpricedTokens != 3*million {
+
+	// The first day's 8M of input at $3.25 a million and 2M of output at $5
+	// come to $36, all of it an estimate. The second day's $18 is not.
+	var unrecorded, unpriced Model
+	for _, model := range report.Models {
+		if model.Model == "" && model.Provider == "claude" {
+			unrecorded = model
+		}
+		if model.Model == "" && model.Provider == "codex" {
+			unpriced = model
+		}
+	}
+	if !unrecorded.Priced || !near(unrecorded.Cost.Input, 26) || !near(unrecorded.Cost.Output, 10) || !near(unrecorded.EstimatedCost, 36) || unrecorded.UnpricedTokens != 0 || unrecorded.Requests != 5 {
+		t.Fatalf("use with no model on record %+v", unrecorded)
+	}
+	if day := report.Days[0]; !near(day.Cost.Total, 36) || !near(day.EstimatedCost, 36) || day.Tokens.Total != 11*million {
+		t.Fatalf("first day %+v", day)
+	}
+	if day := report.Days[1]; !near(day.Cost.Total, 18) || day.EstimatedCost != 0 {
+		t.Fatalf("second day %+v", day)
+	}
+	// A provider with no priced use in the range has no average to go by:
+	// its use is counted and costs nothing.
+	if unpriced.Priced || unpriced.Cost.Total != 0 || unpriced.UnpricedTokens != million {
+		t.Fatalf("use no average covers %+v", unpriced)
+	}
+	if total := report.Total; !near(total.Cost.Total, 54) || !near(total.EstimatedCost, 36) || total.UnpricedTokens != million || total.Requests != 10 {
 		t.Fatalf("total %+v", total)
 	}
-	if len(report.Models) != 2 || report.Models[1].Model != "" || report.Models[1].Priced || report.Models[1].Tokens.Total != 3*million || report.Models[1].Cost.Total != 0 {
-		t.Fatalf("models %+v", report.Models)
+	// The account is charged for both days: both could be valued.
+	var account Account
+	for _, candidate := range report.Accounts {
+		if candidate.AuthID == "one" {
+			account = candidate
+		}
 	}
-	if day := report.Days[0]; day.Tokens.Total != 5*million || day.UnpricedTokens != 3*million {
-		t.Fatalf("day %+v", day)
-	}
-	// The account's cost is what could be priced, and it says how much could not.
-	account := report.Accounts[0]
-	if account.Tokens.Total != 5*million || !near(account.Cost.Total, 2) || account.UnpricedTokens != 3*million || !account.Estimated {
+	if !near(account.Cost.Total, 54) || !account.Estimated || account.PlanDays != 2 || account.UnpricedTokens != 0 {
 		t.Fatalf("account %+v", account)
 	}
 }
@@ -189,11 +222,11 @@ func TestADayThatCouldNotBePricedIsNotHeldAgainstAnAccount(t *testing.T) {
 	million := int64(1_000_000)
 	use := cachehealth.Totals{Requests: 1, UncachedTokens: million}
 	byAccount := []cachehealth.UsageTally{{AuthID: "one", AuthIndex: "idx-one", Provider: "claude", Totals: use}}
-	// Three days of use. On the first, no model was recorded, so none of it has a price.
+	// Three days of use. The first day's was all on a model nobody has a price for.
 	report := Build(Inputs{
 		Prices: table,
 		Days: []cachehealth.UsageDay{
-			{Date: "2026-12-10", Accounts: byAccount},
+			{Date: "2026-12-10", Accounts: byAccount, Models: []cachehealth.UsageTally{{Provider: "claude", Model: "odd", Totals: use}}},
 			{Date: "2026-12-11", Accounts: byAccount, Models: []cachehealth.UsageTally{{Provider: "claude", Model: "small", Totals: use}}},
 			{Date: "2026-12-12", Accounts: byAccount, Models: []cachehealth.UsageTally{{Provider: "claude", Model: "small", Totals: use}}},
 		},
@@ -203,5 +236,39 @@ func TestADayThatCouldNotBePricedIsNotHeldAgainstAnAccount(t *testing.T) {
 	// Its price is set against the two days its use could be valued.
 	if account.FirstDate != "2026-12-10" || account.PlanDays != 2 || account.PlanCost == nil || *account.PlanCost != 20 || !near(account.Cost.Total, 2) {
 		t.Fatalf("account %+v plan cost %v", account, account.PlanCost)
+	}
+}
+
+func TestTheOwnersPriceForAModelIsUsedBeforeTheLists(t *testing.T) {
+	million := int64(1_000_000)
+	use := cachehealth.Totals{Requests: 1, UncachedTokens: million, CacheReadTokens: 10 * million, OutputTokens: million}
+	// The owner priced a model the list does not have, and one it does.
+	own := table.WithOwn(map[string]prices.Rates{
+		"odd":   {Input: 2e-06, Output: 8e-06, CacheRead: 0.5e-06, CacheWrite: 2e-06, CacheWriteLong: 2e-06},
+		"small": {Input: 3e-06, Output: 3e-06, CacheRead: 3e-06, CacheWrite: 3e-06, CacheWriteLong: 3e-06},
+	})
+	report := Build(Inputs{
+		Prices: own,
+		Days: []cachehealth.UsageDay{{Date: "2026-12-12", Models: []cachehealth.UsageTally{
+			{Provider: "codex", Model: "odd-high", Totals: use},
+			{Provider: "claude", Model: "small", Totals: use},
+			{Provider: "claude", Model: "big", Totals: use},
+		}}},
+	})
+	found := make(map[string]Model)
+	for _, model := range report.Models {
+		found[model.Model] = model
+	}
+	// $2 of input, $5 of cache reads and $8 of output, and the report says whose price that is.
+	odd := found["odd-high"]
+	if !odd.Priced || !near(odd.Cost.Total, 15) || odd.UnpricedTokens != 0 || odd.OwnPrice == nil ||
+		*odd.OwnPrice != (PerMillion{Input: 2, Output: 8, CacheRead: 0.5, CacheWrite: 2}) {
+		t.Fatalf("a model only the owner priced %+v %+v", odd, odd.OwnPrice)
+	}
+	if small := found["small"]; !near(small.Cost.Total, 36) || small.OwnPrice == nil {
+		t.Fatalf("a model both priced %+v", small)
+	}
+	if big := found["big"]; big.OwnPrice != nil || !near(big.Cost.Total, 70) {
+		t.Fatalf("a model only the list priced %+v", big)
 	}
 }

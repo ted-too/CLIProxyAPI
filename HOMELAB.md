@@ -344,10 +344,20 @@ each model the list does not name, in case the list was read before the model
 came out. The parsed list is kept in the KV store, so a restart or an
 unreachable GitHub leaves the last prices in place. A model takes the price
 under its own name, else its maker's, and the reasoning level or context
-variant on the end of the hub's name for it is dropped. A model the list does
-not have is counted and costs nothing. The list's batch, priority and
-large-prompt prices are not used, because a day's tally does not say which
-requests they applied to.
+variant on the end of the hub's name for it is dropped. The list's batch,
+priority and large-prompt prices are not used, because a day's tally does not
+say which requests they applied to.
+
+A model the list does not have is counted and costs nothing until the owner
+gives it a price (`PUT /v8/management/observability/usage/price`). The owner's
+price comes before the list's, so it also corrects a price the list has wrong.
+Nothing asks for one.
+
+Tallies by model began a day after tallies by account, so the first days hold
+use with no model on record. That use is valued at what its provider's priced
+models cost on average over the range, kind by kind, and every level says how
+much of its cost is such an estimate (`estimated_cost`). A provider with no
+priced use in the range has no average, and its unrecorded use stays unpriced.
 
 Three things are tallied for this that were not before, all from 2026-12-12:
 
@@ -592,8 +602,9 @@ provider.
 Every level carries the same figures: `requests`, `tokens` (`input` sent
 uncached, `cache_read`, `cache_write`, `output`, `total`), `cost` in US
 dollars at list prices, split the same way, `cache_savings` (what the cache
-reads would have cost more as plain input) and `unpriced_tokens` (tokens of
-models the price list does not name).
+reads would have cost more as plain input), `unpriced_tokens` (tokens of
+models nobody has a price for) and `estimated_cost` (the part of the cost
+that is use with no model on record, valued at its provider's average).
 
 | Field | Meaning |
 |---|---|
@@ -602,7 +613,7 @@ models the price list does not name).
 | `total`, `conversations` | The whole range, and how many conversations began in it. |
 | `days[]` | One entry per day, used or not: `date`, the figures, `conversations` and `providers[]` for that day. |
 | `providers[]` | `provider`, the figures, `conversations`. |
-| `models[]` | `provider`, `model`, `priced`, the figures, and `days[]` for the days it was used. |
+| `models[]` | `provider`, `model` (empty for use with no model on record), `priced`, `own_price` when the owner's price is the one used, the figures, and `days[]` for the days it was used. |
 | `accounts[]` | `auth_index`, `provider`, `label`, the figures, `conversations`, `first_date`, `days[]`, `estimated`, `plan_days`, and once the owner has set a price `monthly_cost` and `plan_cost`. |
 
 `plan_days` counts the days from the account's first use in the range to the
@@ -610,6 +621,16 @@ range's end, leaving out days when none of its use could be priced, and
 `plan_cost` is the monthly price over those days. `estimated` is set when part
 of an account's cost is priced at its provider's mix of models rather than its
 own.
+
+### `PUT /v8/management/observability/usage/price`
+
+Body: `{"model": "...", "input": 3, "output": 15, "cache_read": 0.3,
+"cache_write": 3.75}` in US dollars a million tokens. A cache price left out
+is the input price. With neither `input` nor `output` the model's price is
+taken away and the list's applies again. The price is kept in the KV store
+with no expiry, under the model's name without its context variant, and
+covers the name with any reasoning level on its end. It comes back as
+`models[].own_price` in the usage report.
 
 ### `GET /v8/management/providers`
 
