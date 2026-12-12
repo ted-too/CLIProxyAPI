@@ -14,9 +14,12 @@ import (
 const (
 	ResetBasisWindowReset  = "window_reset"
 	ResetBasisBankedExpiry = "banked_reset_expiry"
-	ResetBasisNoDeadline   = "no_deadline"
-	ResetBasisExhausted    = "exhausted"
-	ResetBasisNearLimit    = "near_limit"
+	// ResetBasisAccountEnds marks a deadline that is the account itself
+	// stopping for good, sooner than its limit would have reset.
+	ResetBasisAccountEnds = "account_ends"
+	ResetBasisNoDeadline  = "no_deadline"
+	ResetBasisExhausted   = "exhausted"
+	ResetBasisNearLimit   = "near_limit"
 	// ResetBasisHeld marks a credential keeping what it has left for
 	// conversations on models no other credential can serve. It ranks last,
 	// and is still used when no other credential can take the work.

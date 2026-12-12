@@ -45,6 +45,7 @@ func (s *Server) registerManagementV8Routes() {
 	v8.GET("/routing/quota", mgmtV8.GetRoutingQuota)
 	v8.GET("/routing/quota/history", mgmtV8.GetRoutingQuotaHistory)
 	v8.PUT("/routing/quota/size", mgmtV8.PutRoutingQuotaSize)
+	v8.PUT("/routing/quota/end", mgmtV8.PutRoutingQuotaEnd)
 	v8.GET("/observability/cache", mgmtV8.GetCacheHealth)
 	v8.GET("/observability/activity", mgmtV8.GetActivity)
 	v8.GET("/providers", mgmtV8.GetProviders)

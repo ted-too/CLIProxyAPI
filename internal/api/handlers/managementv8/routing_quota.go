@@ -89,3 +89,26 @@ func (h *Handler) PutRoutingQuotaSize(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
+
+// PutRoutingQuotaEnd records when the owner says an account stops for good,
+// such as a trial they will not keep. Routing then treats that as the
+// deadline for what the account has left, once it comes before the
+// account's next reset.
+//
+// Body: {"auth_index": "...", "ends_at": "2027-01-11T00:00:00Z"}; a null or
+// missing ends_at clears it.
+func (h *Handler) PutRoutingQuotaEnd(c *gin.Context) {
+	var body struct {
+		AuthIndex string     `json:"auth_index"`
+		EndsAt    *time.Time `json:"ends_at"`
+	}
+	if errBind := c.ShouldBindJSON(&body); errBind != nil || strings.TrimSpace(body.AuthIndex) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required, and ends_at must be a time or null"})
+		return
+	}
+	if errSet := quota.Default().SetEnd(c.Request.Context(), strings.TrimSpace(body.AuthIndex), body.EndsAt); errSet != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errSet.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}

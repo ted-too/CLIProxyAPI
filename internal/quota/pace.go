@@ -74,8 +74,10 @@ func (t *Tracker) dayPaceLocked(authID string, w Window, now time.Time) (perHour
 	return math.Max(0, w.UsedPercent-from.Used) / span.Hours(), true
 }
 
-// headingFor returns where a window's usage will stand at its reset if it
-// keeps its pace, in percent. It can pass 100: that window runs dry first.
-func headingFor(w Window, perHour float64, now time.Time) float64 {
-	return w.UsedPercent + perHour*w.ResetsAt.Sub(now).Hours()
+// headingFor returns where a window's usage will stand when what is left of
+// it is lost, if it keeps its pace, in percent. That is at its reset, or
+// when the account ends if that comes first. It can pass 100: that window
+// runs dry first.
+func headingFor(w Window, perHour float64, until, now time.Time) float64 {
+	return w.UsedPercent + perHour*until.Sub(now).Hours()
 }

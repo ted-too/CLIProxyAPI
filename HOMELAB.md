@@ -242,6 +242,20 @@ The reserve and the hold look at the clock too. Each is room for some
 minutes of work, and work after a refill needs none kept, so both shrink to
 nothing over the last minutes before a window resets.
 
+An account that will not be renewed loses what it has left when it ends, not
+at its next reset. So an account's end date is a deadline like any other,
+and it decides only once it comes before the account's next reset: the last
+window. Before that nothing changes, because what any account leaves unused
+is lost at its reset anyway. The basis reads `account_ends`, and the heading
+is measured to the end. The date is the owner's (`PUT .../quota/end`), who
+may know they will cancel a trial, or the provider's when it says the
+subscription will not renew; the owner's wins. A provider joins by
+implementing `quota.SubscriptionReader`, read with a quota read at most once
+per 6 hours. Codex has one (`GET chatgpt.com/backend-api/accounts/check/...`:
+renewal date, cancel date, and whether the current period is free). Claude
+reports only a status and Antigravity only a plan name, so neither is read.
+Code: `internal/quota/ends.go`.
+
 A long limit starts counting down at its first use. An account that has
 never been used, or whose week has just rolled over, has no deadline, so it
 would rank behind every account that has one and sit untouched while its next
@@ -366,7 +380,10 @@ replace it.
   conversations whose cache is not holding, each linking to its row on
   Activity.
 - **Accounts**: state of each credential with its tightest limit, plan size,
-  the models only it has, pause and resume, sign-in and removal. Every limit
+  the models only it has, pause and resume, sign-in and removal. The Manage
+  dialog has an "Ends" row with a date field for an account that will not be
+  kept; a row shows "Ends Dec 17" once one is known, or "Free until Jan 11"
+  while the provider says the current period is free and will renew. Every limit
   is on Quota, where an account keeping a share for exclusive work shows
   "Holding", or "Held" once it is inside that share.
   Each provider's card also carries its health and its models. The header
@@ -446,6 +463,16 @@ expiry and reported as `accounts[].size`, with `accounts[].size_set` saying
 whether the owner set it (routing ignores sizes nobody set). The dashboard
 counts each percent of an account as that many pool points, so a 10x and a 5x
 make a 1500% pool.
+
+### `PUT /v8/management/routing/quota/end`
+
+Body: `{"auth_index": "...", "ends_at": "2027-01-11T12:59:59Z"}`; a null or
+missing `ends_at` clears it. Records when the owner says a credential stops
+for good. It is kept in the KV store with no expiry. The quota report carries
+the result as `accounts[].ends_at` (the owner's date, else the provider's
+when it will not renew), `accounts[].ends_set` (the owner set it) and
+`accounts[].subscription` (`renews_at`, `ends_at`, `free_until`, as the
+provider reports them).
 
 The report also carries `accounts[].measured` once enough use has been seen:
 `tokens_per_percent` (weighted tokens it has taken to move the weekly limit by

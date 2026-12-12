@@ -214,3 +214,56 @@ func parseCodexModels(data []byte) []Model {
 	})
 	return models
 }
+
+// Subscription implements SubscriptionReader with ChatGPT's account check,
+// which says when the subscription renews, whether it will, and whether the
+// current period is free.
+func (s CodexSource) Subscription(ctx context.Context, client Client, auth *coreauth.Auth, _ *config.Config) (Subscription, error) {
+	base := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
+	if base == "" {
+		base = "https://chatgpt.com"
+	}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	data, errFetch := fetchJSON(ctx, client, auth, http.MethodGet, base+"/backend-api/accounts/check/v4-2023-04-27", nil, headers)
+	if errFetch != nil {
+		return Subscription{}, errFetch
+	}
+	return parseCodexSubscription(data), nil
+}
+
+func parseCodexSubscription(data []byte) Subscription {
+	var out Subscription
+	// The answer lists every account the sign-in can see; the one with a
+	// subscription is the one whose limits are being used.
+	ojson.NewDoc(data).Get("accounts").ForEach(func(_, account ojson.Result) bool {
+		entitlement := account.Get("entitlement")
+		if !entitlement.Get("has_active_subscription").Bool() {
+			return true
+		}
+		cancels := parseTime(entitlement.Get("cancels_at").String())
+		renews := parseTime(entitlement.Get("renews_at").String())
+		willRenew := account.Get("last_active_subscription.will_renew")
+		switch {
+		case cancels != nil:
+			out.EndsAt = cancels
+		case willRenew.Exists() && !willRenew.Bool():
+			// Not renewing, with no cancel date: it runs to the end of
+			// what was paid for.
+			if expires := parseTime(entitlement.Get("expires_at").String()); expires != nil {
+				out.EndsAt = expires
+			} else {
+				out.EndsAt = renews
+			}
+		default:
+			out.RenewsAt = renews
+			// A discount of everything, still running: this period is free.
+			discount := entitlement.Get("discount")
+			if discount.Get("discount_type").String() == "percentage" && discount.Get("amount").Float() >= 100 {
+				out.FreeUntil = parseTime(discount.Get("discount_expires_at").String())
+			}
+		}
+		return false
+	})
+	return out
+}

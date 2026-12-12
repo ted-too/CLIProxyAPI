@@ -57,7 +57,12 @@ type Tracker struct {
 	// models holds the model list each credential reported; see models.go.
 	models          map[string]modelList
 	modelsAttempted map[string]time.Time
-	onModels        func(provider string)
+	// ends are the end dates the owner set, and subscriptions what each
+	// provider last said about renewal; see ends.go.
+	ends                  map[string]time.Time
+	subscriptions         map[string]subscriptionRead
+	subscriptionAttempted map[string]time.Time
+	onModels              func(provider string)
 	// peers maps every enabled credential to its provider.
 	peers map[string]string
 	// live, mix, serves and release back the hold for work only one account
@@ -83,25 +88,28 @@ type Tracker struct {
 // NewTracker builds a tracker with the given sources.
 func NewTracker(sources ...Source) *Tracker {
 	t := &Tracker{
-		snapshots:       make(map[string]Snapshot),
-		sources:         make(map[string]Source),
-		inflight:        make(map[string]bool),
-		attempted:       make(map[string]time.Time),
-		burn:            make(map[string]*burnState),
-		sizes:           make(map[string]float64),
-		measures:        make(map[string]*measure),
-		history:         make(map[string]dayHistory),
-		historyLast:     make(map[string]HistoryPoint),
-		historyDirty:    make(map[string]bool),
-		models:          make(map[string]modelList),
-		modelsAttempted: make(map[string]time.Time),
-		peers:           make(map[string]string),
-		live:            make(map[string]map[string]map[string]time.Time),
-		mix:             make(map[string]*workMix),
-		scopes:          make(map[string]map[string]map[string]time.Time),
-		clockSent:       make(map[string]time.Time),
-		ctx:             context.Background(),
-		now:             time.Now,
+		snapshots:             make(map[string]Snapshot),
+		sources:               make(map[string]Source),
+		inflight:              make(map[string]bool),
+		attempted:             make(map[string]time.Time),
+		burn:                  make(map[string]*burnState),
+		sizes:                 make(map[string]float64),
+		measures:              make(map[string]*measure),
+		history:               make(map[string]dayHistory),
+		historyLast:           make(map[string]HistoryPoint),
+		historyDirty:          make(map[string]bool),
+		models:                make(map[string]modelList),
+		modelsAttempted:       make(map[string]time.Time),
+		ends:                  make(map[string]time.Time),
+		subscriptions:         make(map[string]subscriptionRead),
+		subscriptionAttempted: make(map[string]time.Time),
+		peers:                 make(map[string]string),
+		live:                  make(map[string]map[string]map[string]time.Time),
+		mix:                   make(map[string]*workMix),
+		scopes:                make(map[string]map[string]map[string]time.Time),
+		clockSent:             make(map[string]time.Time),
+		ctx:                   context.Background(),
+		now:                   time.Now,
 	}
 	for _, source := range sources {
 		if source != nil {
@@ -143,10 +151,12 @@ func (t *Tracker) Start(ctx context.Context) {
 			t.notePeers(auths)
 			t.restore(ctx, auths)
 			t.restoreModels(ctx, auths)
+			t.restoreSubscriptions(ctx, auths)
 		}
 		t.restoreHold(ctx)
 		t.restoreScopes(ctx)
 		t.restoreSizes(ctx)
+		t.restoreEnds(ctx)
 		t.startHistory(ctx)
 		first := make(chan struct{})
 		go func() {
@@ -205,7 +215,7 @@ func (t *Tracker) refreshAll(ctx context.Context, wait, onlyDue bool) {
 			wg.Add(1)
 			go func(auth *coreauth.Auth, source Source) {
 				defer wg.Done()
-				t.refreshModels(ctx, creds, source, auth)
+				t.refreshAbout(ctx, creds, source, auth)
 			}(auth, source)
 			continue
 		}
@@ -290,7 +300,7 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 
 	windows, resets, plan, errFetch := source.Fetch(ctx, creds, auth, cfg)
 	now := t.now().UTC()
-	t.refreshModels(ctx, creds, source, auth)
+	t.refreshAbout(ctx, creds, source, auth)
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -502,6 +512,11 @@ func outlookFor(snapshot Snapshot, model string, elsewhere bool, now time.Time) 
 		if clearsRelevant {
 			consider(reset.ExpiresAt.Truncate(time.Second), coreauth.ResetBasisBankedExpiry, reset.ID)
 		}
+	}
+	// The account itself stops before its limit would next reset: what is
+	// left is lost then (ends.go).
+	if snapshot.EndsAt != nil && snapshot.EndsAt.After(now) {
+		consider(snapshot.EndsAt.Truncate(time.Second), coreauth.ResetBasisAccountEnds, "")
 	}
 	// A banked reset about to lapse is drained for whatever its pace: the
 	// refill it buys is lost otherwise.

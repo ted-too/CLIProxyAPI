@@ -47,6 +47,10 @@ func TestACodexAccountIsReadLikeAnyOther(t *testing.T) {
 			_, _ = io.WriteString(w, listed)
 			return
 		}
+		if r.URL.Path != "/backend-api/wham/usage" {
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
 		path, accept = r.URL.Path, r.Header.Get("Accept")
 		_, _ = io.WriteString(w, codexUsageFixture)
 	}))

@@ -146,6 +146,15 @@ type Snapshot struct {
 	// lets it. ExclusiveModels are those no other credential can serve.
 	Models          []string `json:"models,omitempty"`
 	ExclusiveModels []string `json:"exclusive_models,omitempty"`
+	// EndsAt is when the account stops for good: the owner's word, else the
+	// provider's when it says the subscription will not renew. EndsSet is
+	// whether the owner set it. What is left when it ends is lost, so in its
+	// last window the end is the routing deadline (ends.go).
+	EndsAt  *time.Time `json:"ends_at,omitempty"`
+	EndsSet bool       `json:"ends_set,omitempty"`
+	// Subscription is what the provider says about the account's billing,
+	// when it says anything.
+	Subscription *Subscription `json:"subscription,omitempty"`
 }
 
 // Action is a fix only the account owner can make, such as verifying the

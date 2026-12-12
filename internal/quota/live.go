@@ -132,6 +132,11 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 	windows := make([]Window, len(snapshot.Windows))
 	copy(windows, snapshot.Windows)
 	held := t.heldWorkLocked(authID, now)
+	snapshot.EndsAt, snapshot.EndsSet = t.endLocked(authID)
+	if read, known := t.subscriptions[authID]; known && !read.Subscription.empty() {
+		subscription := read.Subscription
+		snapshot.Subscription = &subscription
+	}
 	for i := range windows {
 		w := &windows[i]
 		w.AlsoModels = t.alsoModelsLocked(authID, *w)
@@ -158,7 +163,7 @@ func (t *Tracker) view(auth *coreauth.Auth, authID string, now time.Time) (Snaps
 		w.Hold = held.holdOn(*w, pace, left)
 		if w.Kind != KindSession {
 			if perHour, known := t.dayPaceLocked(authID, *w, now); known {
-				heading := math.Round(headingFor(*w, perHour, now)*10) / 10
+				heading := math.Round(headingFor(*w, perHour, *lostAt(*w, snapshot.EndsAt, now), now)*10) / 10
 				perHour = math.Round(perHour*1000) / 1000
 				w.PacePercentPerHour, w.HeadingPercent = &perHour, &heading
 			}
