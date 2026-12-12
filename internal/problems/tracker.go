@@ -36,6 +36,9 @@ const (
 	KindNetwork = "network"
 	// KindMoved is a conversation that changed credential.
 	KindMoved = "moved"
+	// KindUnknownModel is a request for a model no credential offers. It is
+	// refused before any provider is asked, so it has no credential.
+	KindUnknownModel = "unknown_model"
 )
 
 const (
@@ -61,6 +64,8 @@ const (
 	// maxTries caps the failed tries remembered for recovery and for saying
 	// what is failing now.
 	maxTries = 1000
+	// maxModelName is how much of a requested model's name is kept.
+	maxModelName = 64
 	// maxServed caps the conversations remembered for spotting moves.
 	maxServed = 2000
 	// servedTTL is how long a conversation's last credential is remembered.
@@ -297,6 +302,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		return
 	}
 	t.recoveredLocked(trace, scope, began)
+	t.offeredLocked(model)
 	if scope == "" || record.AuthIndex == "" {
 		return
 	}
@@ -335,6 +341,48 @@ func (t *Tracker) HandleUsage(_ context.Context, record usage.Record) {
 		}
 	}
 	t.served[scope] = served{authIndex: record.AuthIndex, at: at}
+}
+
+// NoteUnknownModel records a request for a model the proxy could not route:
+// no credential offers it. That is what a client sees when a provider has
+// given an account a model the proxy has not heard of yet, or when the
+// client is set up with a name that was never right. The name is the
+// client's own, so it is cleaned like a provider's message is.
+func (t *Tracker) NoteUnknownModel(model string) {
+	if t == nil {
+		return
+	}
+	fields := strings.Fields(model)
+	if len(fields) == 0 {
+		return
+	}
+	model = redact(fields[0], false)
+	if len(model) > maxModelName {
+		cut := maxModelName
+		for cut > 0 && !utf8.RuneStart(model[cut]) {
+			cut--
+		}
+		model = model[:cut]
+	}
+	now := t.now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.failedLocked(Event{At: now, LastAt: now, Kind: KindUnknownModel, Count: 1, Model: model, Status: 400})
+}
+
+// offeredLocked marks requests for a model nobody offered as made good once
+// a request for that model goes through: the model is offered now.
+func (t *Tracker) offeredLocked(model string) {
+	if model == "" {
+		return
+	}
+	for i := range t.events {
+		e := &t.events[i]
+		if e.Kind == KindUnknownModel && e.Model == model && e.Recovered < e.Count {
+			e.Recovered = e.Count
+			t.seq++
+		}
+	}
 }
 
 // failedLocked counts a failed try, on the line it repeats when there is

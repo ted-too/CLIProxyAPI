@@ -329,6 +329,14 @@ or a later request of the same conversation and model. A conversation that is
 answered by a different credential than last time becomes a `moved` line, with
 the failure seen before it on the credential it left, if any.
 
+A request for a model no credential offers is refused before any provider is
+asked, so it has no usage record. The handler tells the tracker itself
+(`NoteUnknownModel`), and it becomes an `unknown_model` line with the model's
+name and no credential. It counts as recovered once a request for that model
+goes through. This is what a client sees when a provider has given an account
+a model the hub has not heard of, or when the client is set up with a wrong
+name.
+
 The list holds 400 lines for 7 days in the KV store, written every 5 minutes
 when changed and on shutdown. Refusals the proxy makes without calling a
 provider (every credential cooling down) produce no usage record and are not
@@ -361,6 +369,17 @@ replace it.
   the models only it has, pause and resume, sign-in and removal. Every limit
   is on Quota, where an account keeping a share for exclusive work shows
   "Holding", or "Held" once it is inside that share.
+  Each provider's card also carries its health and its models. The header
+  shows a pill only when something is wrong: "Limits unreadable" (the hub has
+  no reader for the provider), "Model list failing" (an account whose limits
+  were read still has no model list), and one per kind of failure that did
+  not recover in the last hour, which links to Activity. A "Models" row at
+  the foot opens the list of what the hub offers: id, context size, and one
+  word where it applies ("New" for a model an account reports that the
+  catalogue lacks, "1 account", "Unconfirmed" for a catalogue model no
+  account lists). Clicking a model copies its id. A request for a model
+  nobody offers is an "Unknown model" line on Activity and a chip in the
+  status bar; both link here with the lists open (`?models=open`).
 
 Each kind of data has one home: limits on Quota, conversations on Activity,
 cache totals on Cache, account state on Accounts. Other pages show a summary
@@ -472,6 +491,22 @@ Token totals carry `requests`, `input_tokens`, `uncached_tokens`,
 `verdict` is `healthy`, `moved` or `rewriting`. `rewriting` needs two or more
 unexplained cold turns and is only given for providers that report cache
 writes. `cache_reporting` is `read_write`, `read_only` or `none`.
+
+### `GET /v8/management/providers`
+
+What the hub can do with each provider that has an enabled account, and the
+models it offers through it. Asks no provider.
+
+- `providers[]`: `provider`, `accounts` (enabled accounts), `reads_limits`
+  (the quota tracker has a source for it), `lists_models` (its accounts can
+  say which models they have), `models_read_at` (the oldest of its accounts'
+  lists), `models_unread` (auth indexes with no list yet), and `models[]`.
+- `models[]`: `id`, `display_name`, `context_length`, `reasoning` (levels),
+  `created`, `accounts` (the auth indexes that serve it), `reported` (an
+  account listed it itself) and `in_catalogue` (the built-in catalogue has
+  it). Reported and not in the catalogue is a model the provider added since
+  the catalogue was cut. In the catalogue and not reported, on a provider
+  that lists models, is offered on the catalogue's word alone.
 
 ### `GET /v8/management/observability/activity`
 

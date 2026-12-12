@@ -194,6 +194,33 @@ func (t *Tracker) AccountModels(auth *coreauth.Auth) (own []Model, withheld []st
 	return append([]Model(nil), list.Models...), withheld, true
 }
 
+// Reads reports what the tracker can read for a provider: its limits, and
+// its accounts' own model lists.
+func (t *Tracker) Reads(provider string) (limits, models bool) {
+	if t == nil {
+		return false, false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	source, ok := t.sources[strings.ToLower(strings.TrimSpace(provider))]
+	if !ok {
+		return false, false
+	}
+	_, lists := source.(ModelLister)
+	return true, lists
+}
+
+// ModelsReadAt returns when a credential last reported its models; the
+// zero time when it never has.
+func (t *Tracker) ModelsReadAt(auth *coreauth.Auth) time.Time {
+	if t == nil || auth == nil {
+		return time.Time{}
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.models[auth.ID].At
+}
+
 // modelsOf returns the model IDs a credential reported, and those among
 // them that no other enabled credential can serve.
 func (t *Tracker) modelsOf(authID string) (models, exclusive []string) {

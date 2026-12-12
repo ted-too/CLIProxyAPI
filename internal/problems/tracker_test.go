@@ -288,3 +288,43 @@ func TestARequestTheClientGaveUpOnIsNotAProblem(t *testing.T) {
 		t.Fatalf("failing %+v", got)
 	}
 }
+
+func TestARequestForAModelNobodyOffersIsKept(t *testing.T) {
+	tracker := NewTracker()
+	now := start
+	tracker.now = func() time.Time { return now }
+	tracker.NoteUnknownModel("gpt-6.3-astra")
+	now = start.Add(time.Minute)
+	tracker.NoteUnknownModel(" gpt-6.3-astra ")
+	// The name is the client's own: a key pasted where a model belongs is
+	// not kept, and neither is anything after the first word.
+	tracker.NoteUnknownModel("sk-ant-REDACTED more words")
+	tracker.NoteUnknownModel("")
+
+	events := tracker.Recent(now, time.Hour)
+	if len(events) != 2 {
+		t.Fatalf("events %+v, want one line per model", events)
+	}
+	var asked Event
+	for _, event := range events {
+		if strings.Contains(event.Model, "abcdefghijklmnopqrstuvwxyz") || strings.Contains(event.Model, " ") {
+			t.Fatalf("a key was kept as a model name: %q", event.Model)
+		}
+		if event.Model == "gpt-6.3-astra" {
+			asked = event
+		}
+	}
+	if asked.Kind != KindUnknownModel || asked.Count != 2 || asked.Recovered != 0 || asked.AuthIndex != "" || asked.Status != 400 {
+		t.Fatalf("line for the model %+v", asked)
+	}
+
+	// Once a request for the model goes through, it is offered.
+	served := ok("s", "a", "t", start.Add(2*time.Minute))
+	served.Model = "gpt-6.3-astra"
+	feed(tracker, served)
+	for _, event := range tracker.Recent(start.Add(3*time.Minute), time.Hour) {
+		if event.Model == "gpt-6.3-astra" && event.Recovered != event.Count {
+			t.Fatalf("a model that is served now still reads as not offered: %+v", event)
+		}
+	}
+}
