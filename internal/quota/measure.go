@@ -114,7 +114,7 @@ func (t *Tracker) creditLocked(snapshot Snapshot) {
 		resetAt = w.ResetsAt.Unix() / 60
 	}
 	switch {
-	case !m.Seen || !sameWeek(resetAt, m.ResetAt) || w.UsedPercent < m.LastUsed-1:
+	case !m.Seen || !sameWeek(resetAt, m.ResetAt) || w.UsedPercent < m.LastUsed-refillSlack:
 		// The first reading, a new week, or a refill: start from here. Tokens
 		// seen across the boundary cannot be assigned to either side.
 		m.Pending = 0

@@ -71,3 +71,37 @@ func TestWorkGoesWhereQuotaWouldBeLeft(t *testing.T) {
 		t.Fatalf("after a day idle: basis %q", got)
 	}
 }
+
+func TestARedeemedResetDoesNotHideHowFastAWindowFills(t *testing.T) {
+	tracker := NewTracker()
+	clock := testNow
+	tracker.now = func() time.Time { return clock }
+	read := func(used float64) {
+		account := snapshot("one", []Window{weekly(used, "2026-12-15T14:00:00Z")})
+		account.CheckedAt, account.UsageAt = clock, clock
+		tracker.Put(account)
+	}
+	// The week fills from 14% to 60% in twenty hours. A live estimate of
+	// 40.4% is put right to 40% on the way, which gives nothing back.
+	read(14)
+	clock = clock.Add(10 * time.Hour)
+	read(40.4)
+	clock = clock.Add(5 * time.Minute)
+	read(40)
+	clock = clock.Add(10*time.Hour - 5*time.Minute)
+	read(60)
+	// The owner redeems a banked reset: usage falls to 10% and the week
+	// still ends when it did. Four hours on it stands at 17%.
+	clock = clock.Add(3 * time.Minute)
+	read(10)
+	clock = clock.Add(4*time.Hour - 3*time.Minute)
+	read(17)
+
+	// Over the day it filled by 46 points and then 7 more, not by the 3
+	// between the readings a day apart: it is still on pace to run out.
+	view, _ := tracker.view(nil, "one", clock)
+	w, _ := view.window("seven_day")
+	if w.PacePercentPerHour == nil || *w.PacePercentPerHour != 2.208 || w.HeadingPercent == nil || *w.HeadingPercent < 100 {
+		t.Fatalf("pace %v heading %v after a redeemed reset", w.PacePercentPerHour, w.HeadingPercent)
+	}
+}

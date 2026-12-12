@@ -2,6 +2,7 @@ package quota
 
 import (
 	"math"
+	"sort"
 	"time"
 )
 
@@ -23,6 +24,11 @@ import (
 // falling behind every night and racing ahead every afternoon. It counts
 // what the provider counted, so use outside the proxy is in it, and it needs
 // no plan size: every account is steered by its own percent.
+//
+// A banked reset redeemed inside the span takes usage back down while the
+// window's reset time stays where it was. What was given back was still
+// used, so the pace counts it: the readings a day apart would otherwise say
+// a window that filled by half had hardly moved.
 const (
 	// paceHorizon is the span the pace is measured over.
 	paceHorizon = 24 * time.Hour
@@ -32,6 +38,11 @@ const (
 	// samePeriodSlack is how far two readings' reset times may differ and
 	// still belong to one period of a window.
 	samePeriodSlack = 2 * time.Minute
+	// refillSlack is how far a reading may fall below the one before it, in
+	// percent, and still be the same usage read again: a live estimate put
+	// right by the provider's own figure. A larger fall inside one period is
+	// usage given back.
+	refillSlack = 1.0
 )
 
 // dayPaceLocked returns how fast a window has been filling, in percent per
@@ -43,35 +54,44 @@ func (t *Tracker) dayPaceLocked(authID string, w Window, now time.Time) (perHour
 	}
 	reset := w.ResetsAt.Truncate(time.Minute).Unix()
 	target := now.Add(-paceHorizon).Unix()
-	// The reading that stood at the start of the span, else the earliest one
-	// of this period inside it.
-	var before, first *HistoryPoint
+	// This period's readings up to now, oldest first.
+	var period []HistoryPoint
 	for day := now.Add(-paceHorizon - 24*time.Hour); !day.After(now.Add(24 * time.Hour)); day = day.Add(24 * time.Hour) {
-		points := t.history[historyDate(day)][authID][w.ID]
-		for i := range points {
-			p := &points[i]
+		for _, p := range t.history[historyDate(day)][authID][w.ID] {
 			if p.T > now.Unix() || p.Reset == 0 || math.Abs(float64(p.Reset-reset)) > samePeriodSlack.Seconds() {
 				continue
 			}
-			switch {
-			case p.T <= target && (before == nil || p.T > before.T):
-				before = p
-			case p.T > target && (first == nil || p.T < first.T):
-				first = p
-			}
+			period = append(period, p)
 		}
 	}
-	from, span := before, paceHorizon
-	if from == nil {
-		if first == nil {
-			return 0, false
+	if len(period) == 0 {
+		return 0, false
+	}
+	sort.SliceStable(period, func(i, j int) bool { return period[i].T < period[j].T })
+	// The reading that stood at the start of the span, else the earliest one
+	// of this period inside it.
+	start, span := 0, paceHorizon
+	for i := range period {
+		if period[i].T <= target {
+			start = i
 		}
-		from, span = first, now.Sub(time.Unix(first.T, 0))
+	}
+	if period[start].T > target {
+		span = now.Sub(time.Unix(period[start].T, 0))
 		if span < paceMinSpan {
 			return 0, false
 		}
 	}
-	return math.Max(0, w.UsedPercent-from.Used) / span.Hours(), true
+	// How far usage rose since then, with what was given back on the way.
+	filled := w.UsedPercent - period[start].Used
+	last := period[start].Used
+	for _, p := range append(period[start+1:], HistoryPoint{Used: w.UsedPercent}) {
+		if p.Used < last-refillSlack {
+			filled += last - p.Used
+		}
+		last = p.Used
+	}
+	return math.Max(0, filled) / span.Hours(), true
 }
 
 // headingFor returns where a window's usage will stand when what is left of
