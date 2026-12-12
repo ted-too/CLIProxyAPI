@@ -335,7 +335,9 @@ function CachePage() {
                               {compact(entry.total.uncached_tokens)}
                             </td>
                             <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
-                              {compact(entry.total.cache_write_tokens)}
+                              {entry.total.cache_write_tokens > 0
+                                ? compact(entry.total.cache_write_tokens)
+                                : "–"}
                             </td>
                             <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
                               <Tip text={lasts.tip} className="justify-end">

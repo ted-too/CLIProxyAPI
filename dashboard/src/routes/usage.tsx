@@ -676,9 +676,9 @@ function Plan({ account }: { account: UsageAccount }) {
       <Link
         to="/accounts"
         search={{ focus: account.auth_index, manage: "price" }}
-        className="inline-flex items-center gap-1 text-ink-subtle no-underline hover:text-ink"
+        className="inline-flex items-baseline gap-1 text-ink-subtle no-underline hover:text-ink"
       >
-        <Plus aria-hidden size={12} />
+        <Plus aria-hidden size={12} className="self-center" />
         Set price
       </Link>
     );
