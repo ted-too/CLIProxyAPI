@@ -164,3 +164,53 @@ func (CodexSource) Observe(auth *coreauth.Auth) ([]Window, time.Time) {
 	}
 	return windows, observed
 }
+
+// codexNewestClient is the client version the model list is asked for as.
+// ChatGPT lists only the models the asking Codex version can use, and the
+// proxy stands in for whichever client calls it, so it asks as one newer
+// than any: the answer is then everything the account has.
+const codexNewestClient = "999.0.0"
+
+// Models implements ModelLister with ChatGPT's Codex model list, which
+// answers for the account the token belongs to.
+func (s CodexSource) Models(ctx context.Context, client Client, auth *coreauth.Auth, _ *config.Config) ([]Model, error) {
+	base := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
+	if base == "" {
+		base = "https://chatgpt.com"
+	}
+	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	data, errFetch := fetchJSON(ctx, client, auth, http.MethodGet, base+"/backend-api/codex/models?client_version="+codexNewestClient, nil, headers)
+	if errFetch != nil {
+		return nil, errFetch
+	}
+	return parseCodexModels(data), nil
+}
+
+func parseCodexModels(data []byte) []Model {
+	var models []Model
+	ojson.NewDoc(data).Get("models").ForEach(func(_, entry ojson.Result) bool {
+		id := strings.TrimSpace(entry.Get("slug").String())
+		if id == "" {
+			return true
+		}
+		model := Model{
+			ID:            id,
+			DisplayName:   strings.TrimSpace(entry.Get("display_name").String()),
+			ContextLength: int(entry.Get("context_window").Int()),
+		}
+		entry.Get("supported_reasoning_levels").ForEach(func(_, level ojson.Result) bool {
+			if effort := strings.TrimSpace(level.Get("effort").String()); effort != "" {
+				model.EffortLevels = append(model.EffortLevels, effort)
+			}
+			return true
+		})
+		entry.Get("input_modalities").ForEach(func(_, modality ojson.Result) bool {
+			model.Images = model.Images || modality.String() == "image"
+			return true
+		})
+		models = append(models, model)
+		return true
+	})
+	return models
+}

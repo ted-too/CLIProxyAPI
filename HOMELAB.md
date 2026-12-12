@@ -126,7 +126,12 @@ A request for a model one account has then has one candidate, under every
 routing strategy. Nothing is configured, and nothing reads a plan name.
 
 A provider joins by implementing `quota.ModelLister` on its source. Claude
-has one (`GET /v1/models` with the account's token). The hub reads the list
+has one (`GET /v1/models` with the account's token), and so does Codex
+(`GET chatgpt.com/backend-api/codex/models`). ChatGPT lists only the models
+the asking Codex version can use, so the hub asks as a version newer than
+any and gets everything the account has. That is how a model newer than the
+built-in catalogue, such as one a Codex release just added, becomes
+routable without waiting for a catalogue update. The hub reads the list
 with a quota read, at most once per 6 hours per credential, and keeps it in
 the KV store for 30 days, so a restart knows it without asking. A failed read
 is tried again no sooner than the next quota read. When a list changes, or an

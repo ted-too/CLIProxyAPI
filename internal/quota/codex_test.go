@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,9 +31,21 @@ const codexUsageFixture = `{
   "rate_limit_reset_credits": {"available_count": 2, "applicable_available_count": 0}
 }`
 
+// codexModelsFixture is ChatGPT's Codex model list, cut down to what is read.
+const codexModelsFixture = `{"models": [
+  {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "context_window": 272000, "minimal_client_version": "0.177.0",
+   "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}], "input_modalities": ["text", "image", "audio"]},
+  {"slug": "gpt-6-luna", "display_name": "GPT-6-Luna", "context_window": 272000, "input_modalities": ["text"]}
+]}`
+
 func TestACodexAccountIsReadLikeAnyOther(t *testing.T) {
-	var path, accept string
+	var path, accept, askedAs string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/backend-api/codex/models" {
+			askedAs = r.URL.Query().Get("client_version")
+			_, _ = io.WriteString(w, codexModelsFixture)
+			return
+		}
 		path, accept = r.URL.Path, r.Header.Get("Accept")
 		_, _ = io.WriteString(w, codexUsageFixture)
 	}))
@@ -74,6 +87,19 @@ func TestACodexAccountIsReadLikeAnyOther(t *testing.T) {
 	resets := snapshots[0].BankedResets
 	if len(resets) != 1 || resets[0].Count != 2 || resets[0].Usable || len(resets[0].Clears) != 2 {
 		t.Fatalf("banked resets %+v", resets)
+	}
+
+	// The account says which models it has. ChatGPT only lists what the
+	// asking client version can use, so it is asked as the newest.
+	models, _, known := tracker.AccountModels(creds.auths[0])
+	if !known || len(models) != 2 || askedAs != "999.0.0" {
+		t.Fatalf("models %+v known=%v asked as %q", models, known, askedAs)
+	}
+	if m := models[0]; m.ID != "gpt-6.3-astra" || m.DisplayName != "GPT-6.3-Astra" || m.ContextLength != 272000 || !m.Images || strings.Join(m.EffortLevels, ",") != "low,medium,high" {
+		t.Fatalf("model %+v", m)
+	}
+	if models[1].Images {
+		t.Fatalf("a text-only model was given images: %+v", models[1])
 	}
 
 	// Routing ranks it by those limits, as it does every provider's accounts.
