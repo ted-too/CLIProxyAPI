@@ -1,6 +1,7 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Activity,
+  ChartColumnStacked,
   DatabaseZap,
   Gauge,
   LogOut,
@@ -23,11 +24,12 @@ import { shortcutLabel, useShortcut } from "@/lib/use-shortcut";
 // panel are not used; this app's pages are drawn inside with its styles.
 
 const NAV: {
-  to: "/" | "/activity" | "/cache" | "/accounts" | "/settings";
+  to: "/" | "/usage" | "/activity" | "/cache" | "/accounts" | "/settings";
   label: string;
   Icon: LucideIcon;
 }[] = [
   { to: "/", label: "Quota", Icon: Gauge },
+  { to: "/usage", label: "Usage", Icon: ChartColumnStacked },
   { to: "/activity", label: "Activity", Icon: Activity },
   { to: "/cache", label: "Cache", Icon: DatabaseZap },
   { to: "/accounts", label: "Accounts", Icon: UsersRound },

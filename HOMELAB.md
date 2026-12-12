@@ -413,17 +413,31 @@ replace it.
 - **Quota**: each provider's pool of weekly allowance, recorded and projected,
   with burn rate, time to empty, the routing order, per-account limits and
   banked-reset advice.
+- **Usage**: what the hub served and what that would have cost at list
+  prices, for 7 to 90 days. Nothing was billed, so the money is called
+  "Value" and the headline says "at list prices". A Value or Tokens switch
+  sets what every figure counts in. The page has the total with its split by
+  how tokens are charged, a bar for each day stacked by provider, and a
+  breakdown by model, account or day. The account view adds what each account
+  costs a month and its "Return": the value of its use over its price for
+  the days counted. A figure marked "≈" is partly priced at the provider's
+  mix of models, a dotted underline marks a value that leaves out tokens with
+  no price, and a model the price list does not have is tagged "Unpriced".
+  Models under 1% fold into one row. With no price list the page counts in
+  tokens only.
 - **Activity**: the one list of conversations (last hour or last day) with
   the account each is on, how its cache is doing, and a Move action that
   routes its next request afresh; and the problems of the last day.
-- **Cache**: share of input read from cache by day, account and model, and the
-  conversations whose cache is not holding, each linking to its row on
-  Activity.
+- **Cache**: share of input read from cache by day, account and model, what
+  that saved at list prices, and the conversations whose cache is not
+  holding, each linking to its row on Activity. Plain volume is on Usage.
 - **Accounts**: state of each credential with its tightest limit, plan size,
   the models only it has, pause and resume, sign-in and removal. The Manage
   dialog has an "Ends" row with a date field for an account that will not be
   kept; a row shows "Ends Dec 17" once one is known, or "Free until Jan 11"
-  while the provider says the current period is free and will renew. Every limit
+  while the provider says the current period is free and will renew. A
+  "Price" row takes what the account costs a month, with 0 for a free one;
+  Usage sets it against what the account's use was worth. Every limit
   is on Quota, where an account keeping a share for exclusive work shows
   "Holding", or "Held" once it is inside that share.
   Each provider's card also carries its health and its models. The header
@@ -440,8 +454,9 @@ replace it.
   "Unknown model" line on Activity. It is not in the status bar, which only
   holds what the owner can act on.
 
-Each kind of data has one home: limits on Quota, conversations on Activity,
-cache totals on Cache, account state on Accounts. Other pages show a summary
+Each kind of data has one home: limits on Quota, tokens and their value on
+Usage, conversations on Activity, cache totals on Cache, account state on
+Accounts. Other pages show a summary
 that links there, not the same table again.
 
 It asks providers nothing by itself: it polls the quota report with

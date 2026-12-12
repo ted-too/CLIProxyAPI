@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   CalendarX2,
   Check,
@@ -14,12 +14,15 @@ import {
   Scale,
   ShieldAlert,
   Trash2,
+  Wallet,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import {
   useCallback,
   useEffect,
   useId,
+  useRef,
   useState,
   type CSSProperties,
   type FormEvent,
@@ -57,6 +60,7 @@ import {
   modelName,
   parseTime,
   percent,
+  price,
   providerName,
   shortWhen,
 } from "@/lib/format";
@@ -67,11 +71,14 @@ import { useSession } from "@/lib/session";
 import type { Credential, QuotaAccount, QuotaWindow } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 
-type Search = { focus?: string };
+/** `manage` opens the focused account's dialog at one of its settings. */
+type Search = { focus?: string; manage?: "price" };
 
 export const Route = createFileRoute("/accounts")({
-  validateSearch: (search: Record<string, unknown>): Search =>
-    typeof search["focus"] === "string" ? { focus: search["focus"] } : {},
+  validateSearch: (search: Record<string, unknown>): Search => ({
+    ...(typeof search["focus"] === "string" ? { focus: search["focus"] } : {}),
+    ...(search["manage"] === "price" ? { manage: "price" as const } : {}),
+  }),
   component: AccountsPage,
 });
 
@@ -89,10 +96,16 @@ function AccountsPage() {
   const client = useQueryClient();
   const credentials = useQuery(credentialsQuery);
   const quota = useQuery(quotaQuery);
-  const [managing, setManaging] = useState<string | null>(null);
+  const arrival = Route.useSearch();
+  const [managing, setManaging] = useState<string | null>(
+    arrival.manage === "price" ? (arrival.focus ?? null) : null,
+  );
   /** A sign-in in progress: the accounts there before it, and the one being signed in again, if any. */
   const [signIn, setSignIn] = useState<{ before: string[]; renewing?: Credential } | null>(null);
-  const { focus } = Route.useSearch();
+  const { focus, manage } = arrival;
+  const navigate = useNavigate({ from: Route.fullPath });
+  /** Set when the dialog was opened by a link to the price, so the price takes the cursor. */
+  const [pricing, setPricing] = useState(arrival.manage === "price");
   const offered = useQuery(providersQuery);
   const activity = useQuery(activityQuery());
   /** The providers whose model list is open. Every list starts closed. */
@@ -107,6 +120,12 @@ function AccountsPage() {
     if (focus && credentials.data)
       document.querySelector(`#account-${CSS.escape(focus)}`)?.scrollIntoView({ block: "center" });
   }, [focus, credentials.data]);
+
+  // A link to an account's price arrives with the dialog open there. The
+  // address then drops the request, so going back does not open it again.
+  useEffect(() => {
+    if (manage === "price") void navigate({ search: focus ? { focus } : {}, replace: true });
+  }, [manage, focus, navigate]);
 
   const setDisabled = useMutation({
     mutationFn: ({ name, disabled }: { name: string; disabled: boolean }) =>
@@ -126,6 +145,15 @@ function AccountsPage() {
     mutationFn: ({ authIndex, endsAt }: { authIndex: string; endsAt: string | null }) =>
       api.setEnd(authIndex, endsAt),
     onSettled: () => client.invalidateQueries({ queryKey: quotaQuery.queryKey }),
+  });
+  const setCost = useMutation({
+    mutationFn: ({ authIndex, cost }: { authIndex: string; cost: number | null }) =>
+      api.setCost(authIndex, cost),
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: quotaQuery.queryKey }),
+        client.invalidateQueries({ queryKey: ["usage"] }),
+      ]),
   });
   const setSize = useMutation({
     mutationFn: ({ authIndex, size }: { authIndex: string; size: number }) =>
@@ -174,7 +202,13 @@ function AccountsPage() {
           <p className="mt-1 flex min-w-0 items-center gap-1 truncate text-xs text-ink-subtle">
             {/* A provider the hub cannot read says so once, in its header. */}
             {reading
-              ? `${reading.size ?? 1}×`
+              ? `${reading.size ?? 1}×${
+                  reading.monthly_cost
+                    ? ` · ${price(reading.monthly_cost)}/mo`
+                    : reading.monthly_cost === 0 && !reading.subscription?.free_until
+                      ? " · Free"
+                      : ""
+                }`
               : offeredBy.get(provider)?.reads_limits === false
                 ? ""
                 : "Not read yet"}
@@ -200,7 +234,7 @@ function AccountsPage() {
             aria-label={`Manage ${label}`}
             onClick={() => {
               // An error from the last account is not this one's.
-              for (const action of [setDisabled, clearCooldown, setSize, setEnd, remove])
+              for (const action of [setDisabled, clearCooldown, setSize, setEnd, setCost, remove])
                 action.reset();
               setManaging(credential.auth_index);
             }}
@@ -345,13 +379,15 @@ function AccountsPage() {
                 ? "size"
                 : setEnd.isPending
                   ? "end"
-                  : setDisabled.isPending
-                    ? "pause"
-                    : clearCooldown.isPending
-                      ? "retry"
-                      : remove.isPending
-                        ? "remove"
-                        : null
+                  : setCost.isPending
+                    ? "price"
+                    : setDisabled.isPending
+                      ? "pause"
+                      : clearCooldown.isPending
+                        ? "retry"
+                        : remove.isPending
+                          ? "remove"
+                          : null
             }
             {...(setSize.isPending ? { sizing: setSize.variables.size } : {})}
             error={
@@ -360,10 +396,16 @@ function AccountsPage() {
                 clearCooldown.error ??
                 setSize.error ??
                 setEnd.error ??
+                setCost.error ??
                 remove.error
               )?.message
             }
-            onClose={() => setManaging(null)}
+            onClose={() => {
+              setManaging(null);
+              setPricing(false);
+            }}
+            pricing={pricing}
+            onPrice={(cost) => setCost.mutate({ authIndex: managed.auth_index, cost })}
             onPause={(disabled) => setDisabled.mutate({ name: managed.name, disabled })}
             onRetry={() => clearCooldown.mutate(managed.auth_index)}
             onSize={(size) => setSize.mutate({ authIndex: managed.auth_index, size })}
@@ -502,7 +544,11 @@ type ManageAccountProps = {
   label: string;
   reading: QuotaAccount | undefined;
   /** The change being saved, if one is. Nothing else can be started until it is in. */
-  working: "size" | "end" | "pause" | "retry" | "remove" | null;
+  working: "size" | "end" | "price" | "pause" | "retry" | "remove" | null;
+  /** The dialog was opened to set the price. */
+  pricing: boolean;
+  /** Sets what the account costs a month in US dollars; null clears it. */
+  onPrice: (cost: number | null) => void;
   /** The plan size being saved, shown as chosen before the hub confirms it. */
   sizing?: number;
   error: string | undefined;
@@ -565,6 +611,83 @@ function ManageRow({
   );
 }
 
+/** A monthly price in dollars. It is saved on Enter or on leaving the field; zero is a free account. */
+function PriceInput({
+  value,
+  disabled,
+  focus,
+  onSave,
+  onClear,
+}: {
+  value: number | undefined;
+  disabled: boolean;
+  focus: boolean;
+  onSave: (cost: number) => void;
+  onClear: () => void;
+}) {
+  const held = value === undefined ? "" : String(value);
+  const [text, setText] = useState(held);
+  // The field follows the saved price whenever that changes.
+  const [seen, setSeen] = useState(held);
+  if (seen !== held) {
+    setSeen(held);
+    setText(held);
+  }
+  const field = useRef<HTMLInputElement>(null);
+  // The dialog takes focus as it opens, so the field asks for it just after.
+  useEffect(() => {
+    if (!focus) return;
+    const timer = setTimeout(() => field.current?.focus(), 80);
+    return () => clearTimeout(timer);
+  }, [focus]);
+  const save = () => {
+    const typed = text.trim().replace(/^\$/, "");
+    const cost = Number(typed);
+    if (typed === "" || !Number.isFinite(cost) || cost < 0 || cost > 100_000) {
+      setText(held);
+      return;
+    }
+    const rounded = Math.round(cost * 100) / 100;
+    if (rounded !== value) onSave(rounded);
+    else setText(held);
+  };
+  return (
+    <span className="flex h-9 w-[150px] items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 text-[13px] focus-within:border-line-strong focus-within:ring-2 focus-within:ring-line-strong">
+      <span aria-hidden className="text-ink-subtle">
+        $
+      </span>
+      <input
+        ref={field}
+        inputMode="decimal"
+        aria-label="Monthly price in dollars"
+        placeholder="–"
+        className="w-0 min-w-0 flex-1 bg-transparent tabular-nums text-ink outline-none placeholder:text-ink-subtle disabled:opacity-60"
+        disabled={disabled}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={save}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+      />
+      {value !== undefined && (
+        <button
+          type="button"
+          aria-label="Clear the price"
+          className="-mr-0.5 flex size-5 shrink-0 items-center justify-center rounded text-ink-subtle outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-line-strong disabled:opacity-60"
+          disabled={disabled}
+          onClick={onClear}
+        >
+          <X aria-hidden size={13} />
+        </button>
+      )}
+      <span aria-hidden className="shrink-0 text-ink-subtle">
+        / mo
+      </span>
+    </span>
+  );
+}
+
 /** Everything you can do to one account: size it, pause it, sign it in again, remove it. */
 function ManageAccount({
   credential,
@@ -578,6 +701,8 @@ function ManageAccount({
   onRetry,
   onSize,
   onEnd,
+  pricing,
+  onPrice,
   onSignIn,
   onRemove,
   suggested,
@@ -687,6 +812,23 @@ function ManageAccount({
                 if (day) onEnd(day);
                 else if (reading.ends_set) onEnd(null);
               }}
+            />
+          </ManageRow>
+        )}
+        {reading && (
+          <ManageRow
+            Icon={Wallet}
+            title="Price"
+            {...(reading.monthly_cost === 0 ? { note: "Free" } : {})}
+            tip="What you pay a month"
+          >
+            {working === "price" && <Spinner className="text-ink-subtle" />}
+            <PriceInput
+              value={reading.monthly_cost}
+              disabled={busy}
+              focus={pricing}
+              onSave={onPrice}
+              onClear={() => onPrice(null)}
             />
           </ManageRow>
         )}

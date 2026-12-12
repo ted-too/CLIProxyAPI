@@ -35,6 +35,16 @@ export const cacheQuery = (days: number) =>
     placeholderData: (previous) => previous,
   });
 
+/** Tokens and their list-price cost over the last so many days. */
+export const usageQuery = (days: number) =>
+  queryOptions({
+    queryKey: ["usage", days],
+    queryFn: () => api.usage(days),
+    refetchInterval: 30 * SECOND,
+    staleTime: 15 * SECOND,
+    placeholderData: (previous) => previous,
+  });
+
 /** What ran in the last so many minutes, and what went wrong in the last day. */
 export const activityQuery = (minutes = 60) =>
   queryOptions({

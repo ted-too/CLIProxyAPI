@@ -53,6 +53,32 @@ export function compact(value: number): string {
   return `${(value / 1_000_000_000).toFixed(1)}B`;
 }
 
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/** $1,416.19 / $0.22 / <$0.01 for anything under a cent that is not nothing. */
+export function money(value: number): string {
+  if (value > 0 && value < 0.005) return "<$0.01";
+  return dollars.format(value);
+}
+
+/** A price as it is said: $200, or $19.99 when there are cents. */
+export function price(value: number): string {
+  return Number.isInteger(value) ? "$" + value.toLocaleString("en-US") : money(value);
+}
+
+/** A round sum for an axis or a bar label: $944 / $1.2K / $12K. */
+export function roundMoney(value: number): string {
+  if (value >= 10_000) return "$" + Math.round(value / 1000) + "K";
+  if (value >= 1000) return "$" + (value / 1000).toFixed(1).replace(/\.0$/, "") + "K";
+  if (value >= 10 || value === 0) return "$" + Math.round(value);
+  return money(value);
+}
+
 /**
  * Hides most of an address, domain included: "ted@2labs.io" becomes "te•••@2•••".
  * The first letters stay so accounts can still be told apart. Other labels

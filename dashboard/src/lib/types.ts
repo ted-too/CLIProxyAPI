@@ -73,6 +73,8 @@ export type QuotaAccount = {
   ends_set?: boolean;
   /** What the provider says about billing: the next renewal, and whether this period is free. */
   subscription?: { renews_at?: string; ends_at?: string; free_until?: string };
+  /** What the owner pays for it a month, in US dollars. Zero is a free account; absent, not said. */
+  monthly_cost?: number;
 };
 
 export type RoutingBasis =
@@ -360,4 +362,58 @@ export type ActivityReport = {
   problems: Problem[];
   /** By kind, the tries of the last ten minutes that were not seen to go through afterwards. */
   failing?: Record<string, number> | null;
+};
+
+/** Token counts by how they are charged. `input` is what was sent uncached. */
+export type UsageTokens = {
+  input: number;
+  cache_read: number;
+  cache_write: number;
+  output: number;
+  total: number;
+};
+
+/** What a set of requests used, and what that would have cost at list prices in US dollars. */
+export type UsageFigures = {
+  requests: number;
+  tokens: UsageTokens;
+  cost: UsageTokens;
+  /** How much more the cache reads would have cost as plain input. */
+  cache_savings: number;
+  /** Tokens of models the price list does not name: counted, at no cost. */
+  unpriced_tokens?: number;
+};
+
+export type UsageProvider = UsageFigures & { provider: string };
+export type UsageDay = UsageFigures & { date: string; providers: UsageProvider[] };
+export type UsageModel = UsageFigures & {
+  provider: string;
+  /** Empty for use from before tallies were kept by model. */
+  model: string;
+  priced: boolean;
+};
+export type UsageAccount = UsageFigures & {
+  auth_index: string;
+  provider: string;
+  label: string;
+  /** Part of the cost is priced at the provider's mix of models, not the account's own. */
+  estimated?: boolean;
+  monthly_cost?: number;
+  /** The monthly price over plan_days. */
+  plan_cost?: number;
+  /** Days the price is set against: from first use to the range's end, less days nothing could be priced. */
+  plan_days: number;
+  first_date: string;
+};
+
+export type UsageReport = {
+  generated_at: string;
+  from_date: string;
+  to_date: string;
+  prices: { source: string; fetched_at?: string; error?: string };
+  total: UsageFigures;
+  days: UsageDay[];
+  providers: UsageProvider[];
+  models: UsageModel[];
+  accounts: UsageAccount[];
 };

@@ -109,12 +109,14 @@ export function Tip({
   text,
   children,
   className,
+  style,
   tabStop = true,
 }: {
   /** A sentence, or a few short lines. */
   text: ReactNode;
   children: ReactNode;
   className?: string;
+  style?: CSSProperties;
   /** False when what is inside can take focus itself, such as a link. */
   tabStop?: boolean;
 }) {
@@ -139,6 +141,7 @@ export function Tip({
           "inline-flex outline-none focus-visible:ring-2 focus-visible:ring-line-strong",
           className,
         )}
+        style={style}
         onPointerEnter={show}
         onPointerLeave={hide}
         onFocus={show}
@@ -228,6 +231,24 @@ export function Pill({
     </span>
   );
   return tip ? <Tip text={tip}>{pill}</Tip> : pill;
+}
+
+/** One figure in a card's headline row: a small label over its value. */
+export function Figure({
+  label,
+  title,
+  children,
+}: {
+  label: string;
+  title?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="min-w-0" title={title}>
+      <dt className="text-xs text-ink-subtle">{label}</dt>
+      <dd className="mt-0.5 text-[15px] font-medium leading-6 text-ink">{children}</dd>
+    </div>
+  );
 }
 
 /** Shown in place of content that has nothing to show yet, in the block's empty style. */

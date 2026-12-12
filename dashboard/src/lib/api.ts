@@ -7,6 +7,7 @@ import type {
   ProvidersReport,
   QuotaHistory,
   QuotaReport,
+  UsageReport,
 } from "./types";
 
 export class ApiError extends Error {
@@ -104,6 +105,15 @@ export const api = {
     request<QuotaHistory>(`/routing/quota/history?days=${days}`).then(tidyHistory),
   cache: (days: number) =>
     request<CacheReport>(`/observability/cache?days=${days}&limit=100`).then(tidyCache),
+  /** Tokens served and what they would have cost at list prices. Asks no provider. */
+  usage: (days: number) =>
+    request<UsageReport>(`/observability/usage?days=${days}`).then((report) => ({
+      ...report,
+      days: (report.days ?? []).map((day) => ({ ...day, providers: day.providers ?? [] })),
+      providers: report.providers ?? [],
+      models: report.models ?? [],
+      accounts: report.accounts ?? [],
+    })),
   /** What the hub can read from each provider and the models it offers. Asks no provider. */
   providers: () =>
     request<ProvidersReport>("/providers").then((report) => ({
@@ -149,6 +159,12 @@ export const api = {
     request<unknown>("/routing/quota/end", {
       method: "PUT",
       body: JSON.stringify({ auth_index: authIndex, ends_at: endsAt }),
+    }),
+  /** What the owner pays for an account a month, in US dollars; null clears it. */
+  setCost: (authIndex: string, monthlyCost: number | null) =>
+    request<unknown>("/routing/quota/cost", {
+      method: "PUT",
+      body: JSON.stringify({ auth_index: authIndex, monthly_cost: monthlyCost }),
     }),
   setCredentialDisabled: (name: string, disabled: boolean) =>
     request<unknown>("/credentials/status", {

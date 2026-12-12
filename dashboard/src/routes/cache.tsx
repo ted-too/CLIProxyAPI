@@ -11,13 +11,14 @@ import {
   BrandAvatar,
   BrandIcon,
   Empty,
+  Figure,
   Loading,
   Tip,
   TipRows,
   providerColor,
 } from "@/components/ui";
-import { compact, lifetime, maskLabel, percent } from "@/lib/format";
-import { cacheQuery } from "@/lib/queries";
+import { compact, lifetime, maskLabel, money, percent } from "@/lib/format";
+import { cacheQuery, usageQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import type { CacheLifetime, CacheReport } from "@/lib/types";
 
@@ -114,6 +115,8 @@ function CachePage() {
   const { showEmails } = useSession();
   const cache = useQuery(cacheQuery(days));
   const report = cache.data;
+  // What the cache saved is a price, and prices are the usage report's.
+  const saved = useQuery(usageQuery(days)).data?.total.cache_savings ?? 0;
   const daily = useMemo(() => (report ? dailyTotals(report) : []), [report]);
   const labels = useMemo(
     () => new Map((report?.accounts ?? []).map((account) => [account.auth_index, account.label])),
@@ -174,11 +177,19 @@ function CachePage() {
                     className="text-5xl font-semibold tracking-tight text-ink"
                   />
                   <span className="text-sm text-ink-muted">
-                    of {compact(report.total.input_tokens)} tokens from cache
+                    of{" "}
+                    <Link
+                      to="/usage"
+                      search={{ days, mode: "tokens" }}
+                      className="text-ink-muted underline decoration-line-strong underline-offset-4 hover:text-ink"
+                    >
+                      {compact(report.total.input_tokens)} tokens
+                    </Link>{" "}
+                    from cache
                   </span>
                 </div>
-                <dl className="grid grid-cols-2 gap-x-10 gap-y-3 sm:grid-cols-4">
-                  <Figure label="Requests">{report.total.requests.toLocaleString()}</Figure>
+                <dl className="flex flex-wrap gap-x-10 gap-y-3">
+                  {saved > 0 && <Figure label="Saved at list prices">{money(saved)}</Figure>}
                   <Figure label="Sent uncached" title="Input tokens billed at the full rate.">
                     {compact(report.total.uncached_tokens)}
                   </Figure>
@@ -250,6 +261,10 @@ function CachePage() {
                             </Link>
                             <span className="leader-count">
                               {percent(account.total.hit_rate * 100, 0)} read
+                              <span className="text-ink-subtle">
+                                {" "}
+                                · {compact(account.total.uncached_tokens)} uncached
+                              </span>
                             </span>
                           </div>
                           <div className="share" aria-hidden="true">
@@ -257,15 +272,6 @@ function CachePage() {
                               className="share-fill"
                               style={{ "--share": account.total.hit_rate } as CSSProperties}
                             />
-                          </div>
-                          <div className="leader-meta">
-                            <span className="tag">
-                              {account.total.requests.toLocaleString()} requests
-                            </span>
-                            <span className="tag">{compact(account.total.input_tokens)} in</span>
-                            <span className="leader-pct">
-                              {compact(account.total.uncached_tokens)} uncached
-                            </span>
                           </div>
                         </div>
                       </li>
@@ -285,23 +291,17 @@ function CachePage() {
                   Models
                 </h2>
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] border-collapse text-[13px]">
+                  <table className="w-full min-w-[640px] border-collapse text-[13px]">
                     <thead>
                       <tr className="border-b border-line text-left text-xs text-ink-subtle">
                         <th scope="col" className="py-2 pr-4 font-normal">
                           Model
                         </th>
                         <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
-                          Requests
-                        </th>
-                        <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
-                          Tokens in
-                        </th>
-                        <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
                           Uncached
                         </th>
                         <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
-                          Out
+                          Written
                         </th>
                         <th scope="col" className="w-28 py-2 pr-4 text-right font-normal">
                           Cache lasts
@@ -331,17 +331,11 @@ function CachePage() {
                                 </span>
                               </span>
                             </td>
-                            <td className="py-2.5 pr-4 text-right tabular-nums text-ink">
-                              {entry.total.requests.toLocaleString()}
-                            </td>
-                            <td className="py-2.5 pr-4 text-right tabular-nums text-ink">
-                              {compact(entry.total.input_tokens)}
-                            </td>
                             <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
                               {compact(entry.total.uncached_tokens)}
                             </td>
                             <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
-                              {compact(entry.total.output_tokens)}
+                              {compact(entry.total.cache_write_tokens)}
                             </td>
                             <td className="py-2.5 pr-4 text-right tabular-nums text-ink-muted">
                               <Tip text={lasts.tip} className="justify-end">
@@ -451,71 +445,61 @@ function CachePage() {
   );
 }
 
-/** Tokens sent uncached each day as bars, with the share read from cache above each. */
+/** Tokens sent uncached each day as bars. They are every provider's together, so they are ink, not a provider's color. */
 function DayChart({ days }: { days: Day[] }) {
   if (days.length === 0)
     return <p className="text-[13px] text-ink-subtle">No requests in this period.</p>;
   const peak = Math.max(1, ...days.map((day) => day.uncached));
   const every = Math.ceil(days.length / 10);
-  const summary = days
-    .map(
-      (day) =>
-        `${shortDay.format(Date.parse(day.date))}: ${compact(day.uncached)} uncached, ${Math.round(day.rate)}% read from cache`,
-    )
-    .join("; ");
   return (
-    <figure role="img" aria-label={`Tokens sent uncached per day. ${summary}`}>
-      <div className="flex h-[210px] items-end gap-1.5 border-b border-line">
+    <figure aria-label="Tokens sent uncached per day">
+      <div className="flex h-[210px] items-end gap-1.5 border-b border-line-strong">
         {days.map((day) => (
-          <div
+          <Tip
             key={day.date}
-            className="group flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5"
-            title={`${shortDay.format(Date.parse(day.date))} · ${compact(day.uncached)} uncached · ${percent(day.rate, 1)} of ${compact(day.input)} from cache`}
+            tabStop={days.length <= 14}
+            className="group h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5 rounded-sm"
+            text={
+              <span className="flex flex-col gap-1.5">
+                <span>{shortDay.format(Date.parse(day.date))}</span>
+                <TipRows
+                  rows={[
+                    { label: "Uncached", value: compact(day.uncached) },
+                    { label: "From cache", value: percent(day.rate, 1) },
+                    { label: "Input", value: compact(day.input) },
+                  ]}
+                />
+              </span>
+            }
           >
-            {days.length <= 14 && (
-              <span className="text-[11px] tabular-nums text-ink-muted">
-                {percent(day.rate, 0)}
+            <span className="sr-only">
+              {shortDay.format(Date.parse(day.date))}, {compact(day.uncached)} uncached
+            </span>
+            {days.length <= 14 && day.input > 0 && (
+              <span aria-hidden className="text-[11px] tabular-nums text-ink-muted">
+                {compact(day.uncached)}
               </span>
             )}
             <span
-              className="w-full max-w-6 rounded-t-[4px] bg-(--series-1) opacity-85 transition-opacity group-hover:opacity-100"
+              aria-hidden
+              className="w-full max-w-12 rounded-t-[4px] bg-ink-muted opacity-70 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
               style={{
                 height: `${Math.max((day.uncached / peak) * 78, day.input > 0 ? 1.5 : 0)}%`,
               }}
             />
-          </div>
+          </Tip>
         ))}
       </div>
-      <div className="mt-1.5 flex gap-1.5">
+      <div aria-hidden className="mt-1.5 flex gap-1.5">
         {days.map((day, index) => (
           <span
             key={day.date}
             className="min-w-0 flex-1 truncate text-center text-[11px] text-ink-subtle"
           >
-            {index % every === 0 ? shortDay.format(Date.parse(day.date)) : ""}
+            {(days.length - 1 - index) % every === 0 ? shortDay.format(Date.parse(day.date)) : ""}
           </span>
         ))}
       </div>
-      <figcaption className="mt-3 text-xs text-ink-subtle">
-        Peak {compact(peak)}. Numbers above bars: % from cache.
-      </figcaption>
     </figure>
-  );
-}
-
-function Figure({
-  label,
-  title,
-  children,
-}: {
-  label: string;
-  title?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="min-w-0" title={title}>
-      <dt className="text-xs text-ink-subtle">{label}</dt>
-      <dd className="mt-0.5 text-[15px] font-medium leading-6 text-ink">{children}</dd>
-    </div>
   );
 }
