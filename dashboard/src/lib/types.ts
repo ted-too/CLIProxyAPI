@@ -67,10 +67,17 @@ export type QuotaAccount = {
   models?: string[];
   /** Those among them that no other account can serve. */
   exclusive_models?: string[];
+  /** When the account stops for good: the owner's date, else the provider's when it will not renew. */
+  ends_at?: string;
+  /** The owner set ends_at. */
+  ends_set?: boolean;
+  /** What the provider says about billing: the next renewal, and whether this period is free. */
+  subscription?: { renews_at?: string; ends_at?: string; free_until?: string };
 };
 
 export type RoutingBasis =
   | "window_reset"
+  | "account_ends"
   | "banked_reset_expiry"
   | "no_deadline"
   | "exhausted"

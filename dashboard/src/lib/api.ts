@@ -144,6 +144,12 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ auth_index: authIndex, size }),
     }),
+  /** When the owner says an account stops for good; null clears it. */
+  setEnd: (authIndex: string, endsAt: string | null) =>
+    request<unknown>("/routing/quota/end", {
+      method: "PUT",
+      body: JSON.stringify({ auth_index: authIndex, ends_at: endsAt }),
+    }),
   setCredentialDisabled: (name: string, disabled: boolean) =>
     request<unknown>("/credentials/status", {
       method: "PATCH",

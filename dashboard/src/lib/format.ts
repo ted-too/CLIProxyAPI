@@ -82,6 +82,20 @@ export function providerName(provider: string): string {
   return PROVIDER_NAMES[provider] ?? provider.charAt(0).toUpperCase() + provider.slice(1);
 }
 
+/** A day as a date field holds it, "2027-01-11", in local time. */
+export function dayOf(ms: number): string {
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** The last moment of a date field's day, in local time, as an ISO time. Empty for no day. */
+export function endOfDay(day: string): string {
+  const [year, month, date] = day.split("-").map(Number);
+  if (!year || !month || !date) return "";
+  return new Date(year, month - 1, date, 23, 59, 59).toISOString();
+}
+
 /** A cache lifetime in seconds, in the one unit it is set in: "3 min", "1 h". */
 export function lifetime(seconds: number): string {
   if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} min`;

@@ -310,7 +310,9 @@ export function ProviderSection({
                 tip={
                   basis === "unstarted"
                     ? "Next new conversation goes here, to start its week"
-                    : "Next new conversation goes here"
+                    : basis === "account_ends"
+                      ? "Next new conversation goes here: the account ends first"
+                      : "Next new conversation goes here"
                 }
               >
                 Next

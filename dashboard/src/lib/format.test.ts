@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { lifetime, listOf, maskLabel, modelName } from "./format";
+import { dayOf, endOfDay, lifetime, listOf, maskLabel, modelName } from "./format";
 
 describe("maskLabel", () => {
   it("hides the domain as well as the name", () => {
@@ -40,5 +40,14 @@ describe("lifetime", () => {
     expect(lifetime(300)).toBe("5 min");
     expect(lifetime(3600)).toBe("1 h");
     expect(lifetime(43200)).toBe("12 h");
+  });
+});
+
+describe("dayOf and endOfDay", () => {
+  it("round-trip a date field's day through the end of that day", () => {
+    const end = endOfDay("2027-01-11");
+    expect(dayOf(Date.parse(end))).toBe("2027-01-11");
+    expect(new Date(end).getHours()).toBe(23);
+    expect(endOfDay("")).toBe("");
   });
 });

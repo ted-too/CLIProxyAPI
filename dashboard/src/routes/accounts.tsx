@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import {
+  CalendarX2,
   Check,
   CircleAlert,
   ExternalLink,
@@ -49,6 +50,8 @@ import {
 import { api } from "@/lib/api";
 import {
   compact,
+  dayOf,
+  endOfDay,
   listOf,
   maskLabel,
   modelName,
@@ -119,6 +122,11 @@ function AccountsPage() {
       void client.invalidateQueries({ queryKey: quotaQuery.queryKey });
     },
   });
+  const setEnd = useMutation({
+    mutationFn: ({ authIndex, endsAt }: { authIndex: string; endsAt: string | null }) =>
+      api.setEnd(authIndex, endsAt),
+    onSettled: () => client.invalidateQueries({ queryKey: quotaQuery.queryKey }),
+  });
   const setSize = useMutation({
     mutationFn: ({ authIndex, size }: { authIndex: string; size: number }) =>
       api.setSize(authIndex, size),
@@ -163,7 +171,7 @@ function AccountsPage() {
             <span className="truncate text-sm font-medium text-ink">{label}</span>
             <State credential={credential} resting={resting} reading={reading} />
           </div>
-          <p className="mt-1 truncate text-xs text-ink-subtle">
+          <p className="mt-1 flex min-w-0 items-center gap-1 truncate text-xs text-ink-subtle">
             {/* A provider the hub cannot read says so once, in its header. */}
             {reading
               ? `${reading.size ?? 1}×`
@@ -171,6 +179,7 @@ function AccountsPage() {
                 ? ""
                 : "Not read yet"}
             {failed > 0 && `${reading ? " · " : ""}${failed.toLocaleString()} failed`}
+            <EndNote reading={reading} lead={Boolean(reading) || failed > 0} />
           </p>
         </div>
         {/* The limits themselves are on Quota. Here, only the one that will stop the account first. */}
@@ -191,7 +200,8 @@ function AccountsPage() {
             aria-label={`Manage ${label}`}
             onClick={() => {
               // An error from the last account is not this one's.
-              for (const action of [setDisabled, clearCooldown, setSize, remove]) action.reset();
+              for (const action of [setDisabled, clearCooldown, setSize, setEnd, remove])
+                action.reset();
               setManaging(credential.auth_index);
             }}
           >
@@ -333,22 +343,31 @@ function AccountsPage() {
             working={
               setSize.isPending
                 ? "size"
-                : setDisabled.isPending
-                  ? "pause"
-                  : clearCooldown.isPending
-                    ? "retry"
-                    : remove.isPending
-                      ? "remove"
-                      : null
+                : setEnd.isPending
+                  ? "end"
+                  : setDisabled.isPending
+                    ? "pause"
+                    : clearCooldown.isPending
+                      ? "retry"
+                      : remove.isPending
+                        ? "remove"
+                        : null
             }
             {...(setSize.isPending ? { sizing: setSize.variables.size } : {})}
             error={
-              (setDisabled.error ?? clearCooldown.error ?? setSize.error ?? remove.error)?.message
+              (
+                setDisabled.error ??
+                clearCooldown.error ??
+                setSize.error ??
+                setEnd.error ??
+                remove.error
+              )?.message
             }
             onClose={() => setManaging(null)}
             onPause={(disabled) => setDisabled.mutate({ name: managed.name, disabled })}
             onRetry={() => clearCooldown.mutate(managed.auth_index)}
             onSize={(size) => setSize.mutate({ authIndex: managed.auth_index, size })}
+            onEnd={(endsAt) => setEnd.mutate({ authIndex: managed.auth_index, endsAt })}
             onSignIn={() => {
               setManaging(null);
               setSignIn({ before: files.map((file) => file.name), renewing: managed });
@@ -418,6 +437,27 @@ function IssuePill({
   );
 }
 
+const shortDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+/** On an account's row: the day it ends, or the day a free period turns into a paid renewal. */
+function EndNote({ reading, lead }: { reading: QuotaAccount | undefined; lead: boolean }) {
+  const ends = parseTime(reading?.ends_at);
+  const free = parseTime(reading?.subscription?.free_until);
+  if (ends === null && free === null) return null;
+  return (
+    <>
+      {lead && <span aria-hidden>·</span>}
+      {ends !== null ? (
+        <Tip text="What is left is lost then, so it is used first" className="text-warning">
+          Ends {shortDay.format(ends)}
+        </Tip>
+      ) : (
+        <Tip text="Renews at full price then">Free until {shortDay.format(free ?? 0)}</Tip>
+      )}
+    </>
+  );
+}
+
 const PLAN_SIZES = [1, 5, 10, 20];
 
 /**
@@ -462,7 +502,7 @@ type ManageAccountProps = {
   label: string;
   reading: QuotaAccount | undefined;
   /** The change being saved, if one is. Nothing else can be started until it is in. */
-  working: "size" | "pause" | "retry" | "remove" | null;
+  working: "size" | "end" | "pause" | "retry" | "remove" | null;
   /** The plan size being saved, shown as chosen before the hub confirms it. */
   sizing?: number;
   error: string | undefined;
@@ -470,6 +510,8 @@ type ManageAccountProps = {
   onPause: (disabled: boolean) => void;
   onRetry: () => void;
   onSize: (size: number) => void;
+  /** Sets the day the account stops for good, as an ISO time; null clears it. */
+  onEnd: (endsAt: string | null) => void;
   onSignIn: () => void;
   onRemove: () => void;
 };
@@ -535,11 +577,13 @@ function ManageAccount({
   onPause,
   onRetry,
   onSize,
+  onEnd,
   onSignIn,
   onRemove,
   suggested,
 }: ManageAccountProps) {
   const [removing, setRemoving] = useState(false);
+  const now = useNow();
   const busy = working !== null;
   const resting = (credential.cooldowns ?? []).length > 0 || credential.quota_blocked === true;
   const size = sizing ?? reading?.size ?? 1;
@@ -554,6 +598,17 @@ function ManageAccount({
       ? "Not set"
       : measured
         ? `≈ ${compact(measured.tokens_per_percent)} tokens per 1%`
+        : undefined;
+  // When it stops for good, and where that is known from when the owner did not say.
+  const ends = parseTime(reading?.ends_at);
+  const renews = parseTime(reading?.subscription?.renews_at);
+  const free = parseTime(reading?.subscription?.free_until);
+  const day = (ms: number) => shortDay.format(ms);
+  const endNote =
+    ends !== null
+      ? `${day(ends)}${reading?.ends_set ? "" : `, per ${providerName(credential.provider ?? "")}`}`
+      : renews !== null
+        ? `Renews ${day(renews)}${free !== null ? ", free until then" : ""}`
         : undefined;
   const wide = "min-w-[96px] justify-center";
   return (
@@ -602,6 +657,39 @@ function ManageAccount({
             <span className="text-xs text-ink-subtle">Not read yet</span>
           )}
         </ManageRow>
+        {reading && (
+          <ManageRow
+            Icon={CalendarX2}
+            title="Ends"
+            {...(ends !== null ? { tone: "warning" as const } : {})}
+            {...(endNote ? { note: endNote } : {})}
+            tip="What is left is lost then, so it is used first"
+          >
+            {working === "end" && <Spinner className="text-ink-subtle" />}
+            {reading.ends_set && (
+              <SmallButton
+                disabled={busy}
+                aria-label="Clear the end date"
+                onClick={() => onEnd(null)}
+              >
+                Clear
+              </SmallButton>
+            )}
+            <input
+              type="date"
+              aria-label="The day this account ends"
+              className="h-9 w-[150px] rounded-lg border border-line bg-panel px-2.5 text-[13px] tabular-nums text-ink outline-none [color-scheme:light_dark] focus-visible:border-line-strong focus-visible:ring-2 focus-visible:ring-line-strong disabled:opacity-60"
+              disabled={busy}
+              min={dayOf(now)}
+              value={reading.ends_set && ends !== null ? dayOf(ends) : ""}
+              onChange={(event) => {
+                const day = endOfDay(event.target.value);
+                if (day) onEnd(day);
+                else if (reading.ends_set) onEnd(null);
+              }}
+            />
+          </ManageRow>
+        )}
         {onlyHere.length > 0 && (
           <ManageRow
             Icon={KeyRound}
