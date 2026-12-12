@@ -323,6 +323,8 @@ export type ProviderModel = {
   reported: boolean;
   /** The hub's built-in catalogue has it. */
   in_catalogue: boolean;
+  /** When its accounts began listing it, in Unix seconds. Unset when it was there from the first read. */
+  first_seen?: number;
 };
 
 /** What the hub can do with one provider, and the models it offers through it. */

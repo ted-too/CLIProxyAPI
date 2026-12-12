@@ -50,6 +50,10 @@ type Model struct {
 	// ThinkingOff means reasoning can be turned off.
 	ThinkingOff bool `json:"thinking_off,omitempty"`
 	Images      bool `json:"images,omitempty"`
+	// FirstSeen is when the account began listing the model, as a Unix time
+	// in seconds. It is 0 for a model that was on the first list ever read
+	// from the account: how long that one has been there is not known.
+	FirstSeen int64 `json:"first_seen,omitempty"`
 }
 
 // ModelLister is implemented by sources whose provider lets an account list
@@ -111,6 +115,20 @@ func (t *Tracker) refreshModels(ctx context.Context, creds Credentials, source S
 	list := modelList{At: now.UTC(), Models: models}
 	t.mu.Lock()
 	previous, had := t.models[auth.ID]
+	if had {
+		// A model that was not on the last list has just appeared.
+		since := make(map[string]int64, len(previous.Models))
+		for _, model := range previous.Models {
+			since[strings.ToLower(model.ID)] = model.FirstSeen
+		}
+		for i := range list.Models {
+			if seen, listed := since[strings.ToLower(list.Models[i].ID)]; listed {
+				list.Models[i].FirstSeen = seen
+			} else {
+				list.Models[i].FirstSeen = now.Unix()
+			}
+		}
+	}
 	t.models[auth.ID] = list
 	notify := t.onModels
 	t.mu.Unlock()

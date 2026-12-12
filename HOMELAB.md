@@ -330,8 +330,8 @@ answered by a different credential than last time becomes a `moved` line, with
 the failure seen before it on the credential it left, if any.
 
 A request for a model no credential offers is refused before any provider is
-asked, so it has no usage record. The handler tells the tracker itself
-(`NoteUnknownModel`), and it becomes an `unknown_model` line with the model's
+asked, so it has no usage record. The handler tells the tracker itself, once
+per request (`sdk/api/handlers/unknown_model.go`, `NoteUnknownModel`), and it becomes an `unknown_model` line with the model's
 name and no credential. It counts as recovered once a request for that model
 goes through. This is what a client sees when a provider has given an account
 a model the hub has not heard of, or when the client is set up with a wrong
@@ -375,9 +375,9 @@ replace it.
   were read still has no model list), and one per kind of failure that did
   not recover in the last hour, which links to Activity. A "Models" row at
   the foot opens the list of what the hub offers: id, context size, and one
-  word where it applies ("New" for a model an account reports that the
-  catalogue lacks, "1 account", "Unconfirmed" for a catalogue model no
-  account lists). Clicking a model copies its id. A request for a model
+  word where it applies ("New" for a model its accounts began listing in the
+  last 14 days, "1 account", "Unconfirmed" for a catalogue model no account
+  lists). Clicking a model copies its id. A request for a model
   nobody offers is an "Unknown model" line on Activity and a chip in the
   status bar; both link here with the lists open (`?models=open`).
 
@@ -503,8 +503,9 @@ models it offers through it. Asks no provider.
   lists), `models_unread` (auth indexes with no list yet), and `models[]`.
 - `models[]`: `id`, `display_name`, `context_length`, `reasoning` (levels),
   `created`, `accounts` (the auth indexes that serve it), `reported` (an
-  account listed it itself) and `in_catalogue` (the built-in catalogue has
-  it). Reported and not in the catalogue is a model the provider added since
+  account listed it itself), `in_catalogue` (the built-in catalogue has it)
+  and `first_seen` (when its accounts began listing it, absent for a model
+  that was on the first list the hub ever read from them). Reported and not in the catalogue is a model the provider added since
   the catalogue was cut. In the catalogue and not reported, on a provider
   that lists models, is offered on the catalogue's word alone.
 

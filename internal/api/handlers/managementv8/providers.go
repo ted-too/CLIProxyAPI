@@ -29,6 +29,10 @@ type ProviderModel struct {
 	// offered on the catalogue's word alone.
 	Reported    bool `json:"reported"`
 	InCatalogue bool `json:"in_catalogue"`
+	// FirstSeen is when its accounts began listing it, as a Unix time in
+	// seconds: the earliest of them. It is absent when any of them had it on
+	// the first list the hub ever read, because then it is not new.
+	FirstSeen int64 `json:"first_seen,omitempty"`
 }
 
 // ProviderReport is what the hub can do with one provider.
@@ -74,11 +78,12 @@ func (h *Handler) GetProviders(c *gin.Context) {
 			report.Accounts++
 			index := auth.EnsureIndex()
 
-			reported := map[string]struct{}{}
+			// The models the account lists itself, with when each appeared.
+			reported := map[string]int64{}
 			if report.ListsModels {
 				own, _, known := quota.Default().AccountModels(auth)
 				for _, model := range own {
-					reported[strings.ToLower(model.ID)] = struct{}{}
+					reported[strings.ToLower(model.ID)] = model.FirstSeen
 				}
 				if at := quota.Default().ModelsReadAt(auth); known && !at.IsZero() {
 					if at = at.UTC(); report.ModelsReadAt == nil || at.Before(*report.ModelsReadAt) {
@@ -105,7 +110,15 @@ func (h *Handler) GetProviders(c *gin.Context) {
 					models[provider][info.ID] = model
 				}
 				model.Accounts = append(model.Accounts, index)
-				if _, listed := reported[strings.ToLower(info.ID)]; listed {
+				if seen, listed := reported[strings.ToLower(info.ID)]; listed {
+					switch {
+					case !model.Reported:
+						model.FirstSeen = seen
+					case seen == 0 || model.FirstSeen == 0:
+						model.FirstSeen = 0
+					case seen < model.FirstSeen:
+						model.FirstSeen = seen
+					}
 					model.Reported = true
 				}
 			}

@@ -12,7 +12,6 @@ import (
 
 	. "github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/problems"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -211,8 +210,9 @@ func (h *BaseAPIHandler) providersForExecution(modelName, originalRequestedModel
 	providers, model, errMsg := h.getRequestDetailsWithOptions(modelName, allowImageModel, execOptions.AllowSpeechModel)
 	if len(requestContexts) > 0 && h != nil && h.AuthManager != nil && errMsg != nil && errMsg.StatusCode == http.StatusBadRequest && len(RegisteredModelProviders(modelName, thinking.ParseSuffix(modelName).ModelName)) == 0 {
 		h.AuthManager.EnsureLazyAntigravityCatalog(requestContexts[0], modelName)
-		return h.getRequestDetailsWithOptions(modelName, allowImageModel, execOptions.AllowSpeechModel)
+		providers, model, errMsg = h.getRequestDetailsWithOptions(modelName, allowImageModel, execOptions.AllowSpeechModel)
 	}
+	h.noteUnknownModel(modelName, errMsg)
 	return providers, model, errMsg
 }
 
@@ -263,7 +263,6 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 		// The model name is client supplied, so it is inserted through sjson rather
 		// than formatted into the JSON literal: an unescaped quote would otherwise
 		// corrupt the body or let the caller overwrite the error code.
-		problems.Default().NoteUnknownModel(baseModel)
 		body := `{"error":{"message":"","type":"invalid_request_error","code":"model_not_found","param":"model"}}`
 		body, errSet := ojson.Set(body, "error.message", "unknown provider for model "+modelName)
 		if errSet != nil {

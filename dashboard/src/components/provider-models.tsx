@@ -2,6 +2,7 @@ import { Check, ChevronDown, Sparkles } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { Tip, TipRows } from "@/components/ui";
+import { shortWhen } from "@/lib/format";
 import { contextSize, modelMark, newModels, sortedModels, type ModelMark } from "@/lib/providers";
 import type { ProviderModel, ProviderReport } from "@/lib/types";
 
@@ -26,6 +27,7 @@ function modelRows(
   provider: ProviderReport,
   mark: ModelMark | null,
   name: (authIndex: string) => string,
+  now: number,
 ): { label: string; value: ReactNode }[] {
   const rows: { label: string; value: ReactNode }[] = [];
   if (model.context_length)
@@ -46,7 +48,8 @@ function modelRows(
             ? `All ${provider.accounts}`
             : `${model.accounts.length} of ${provider.accounts}`,
     });
-  if (mark === "new") rows.push({ label: "Catalogue", value: "Not in it yet" });
+  if (mark === "new" && model.first_seen)
+    rows.push({ label: "First seen", value: shortWhen(model.first_seen * 1000, now) });
   if (mark === "unlisted") rows.push({ label: "Listed by", value: "No account" });
   return rows;
 }
@@ -55,10 +58,12 @@ function ModelRow({
   model,
   provider,
   name,
+  now,
 }: {
   model: ProviderModel;
   provider: ProviderReport;
   name: (authIndex: string) => string;
+  now: number;
 }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -66,8 +71,8 @@ function ModelRow({
     const timer = setTimeout(() => setCopied(false), 1200);
     return () => clearTimeout(timer);
   }, [copied]);
-  const mark = modelMark(model, provider);
-  const rows = modelRows(model, provider, mark, name);
+  const mark = modelMark(model, provider, now);
+  const rows = modelRows(model, provider, mark, name, now);
   const title = model.display_name && model.display_name !== model.id ? model.display_name : "";
   // Three tracks, so sizes and words line up down a column.
   const row = (
@@ -117,21 +122,23 @@ function ModelRow({
 
 /**
  * The models a provider offers, at the foot of its card. Closed, it is a
- * count and any model newer than the hub's catalogue; open, the whole list.
+ * count and any model that appeared lately; open, the whole list.
  */
 export function ProviderModels({
   provider,
   name,
+  now,
   open,
   onToggle,
 }: {
   provider: ProviderReport;
   name: (authIndex: string) => string;
+  now: number;
   open: boolean;
   onToggle: () => void;
 }) {
-  const models = sortedModels(provider);
-  const fresh = newModels(provider);
+  const models = sortedModels(provider, now);
+  const fresh = newModels(provider, now);
   return (
     <div className="border-t border-line">
       <button
@@ -160,7 +167,7 @@ export function ProviderModels({
       {open && (
         <ul className="grid grid-cols-1 gap-x-10 pb-3 md:grid-cols-2 xl:grid-cols-3">
           {models.map((model) => (
-            <ModelRow key={model.id} model={model} provider={provider} name={name} />
+            <ModelRow key={model.id} model={model} provider={provider} name={name} now={now} />
           ))}
         </ul>
       )}

@@ -286,6 +286,7 @@ function AccountsPage() {
                 <ProviderModels
                   provider={report}
                   name={accountName}
+                  now={now}
                   open={modelsOpen}
                   onToggle={() => {
                     const next = new Set(openModels === "all" ? providers : openModels);

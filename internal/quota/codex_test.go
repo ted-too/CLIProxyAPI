@@ -40,10 +40,11 @@ const codexModelsFixture = `{"models": [
 
 func TestACodexAccountIsReadLikeAnyOther(t *testing.T) {
 	var path, accept, askedAs string
+	listed := codexModelsFixture
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/backend-api/codex/models" {
 			askedAs = r.URL.Query().Get("client_version")
-			_, _ = io.WriteString(w, codexModelsFixture)
+			_, _ = io.WriteString(w, listed)
 			return
 		}
 		path, accept = r.URL.Path, r.Header.Get("Accept")
@@ -53,7 +54,8 @@ func TestACodexAccountIsReadLikeAnyOther(t *testing.T) {
 
 	creds := &fakeCreds{auths: []*coreauth.Auth{{ID: "codex-1", Provider: "codex", Label: "codex-1"}}}
 	tracker := NewTracker(CodexSource{BaseURL: upstream.URL})
-	tracker.now = func() time.Time { return testNow }
+	now := testNow
+	tracker.now = func() time.Time { return now }
 	tracker.Bind(creds, func() *config.Config { return &config.Config{} })
 	tracker.RefreshAll(context.Background(), true)
 
@@ -100,6 +102,18 @@ func TestACodexAccountIsReadLikeAnyOther(t *testing.T) {
 	}
 	if models[1].Images {
 		t.Fatalf("a text-only model was given images: %+v", models[1])
+	}
+	// Nothing on the first list is dated: how long it has been there is not
+	// known. A model that appears on a later list is dated from then.
+	if models[0].FirstSeen != 0 || models[1].FirstSeen != 0 {
+		t.Fatalf("models on the first list were dated: %+v", models)
+	}
+	listed = `{"models": [{"slug": "gpt-6.3-astra"}, {"slug": "gpt-6-luna"}, {"slug": "gpt-7"}]}`
+	now = testNow.Add(7 * time.Hour)
+	tracker.RefreshAll(context.Background(), true)
+	models, _, _ = tracker.AccountModels(creds.auths[0])
+	if len(models) != 3 || models[0].FirstSeen != 0 || models[2].ID != "gpt-7" || models[2].FirstSeen != now.Unix() {
+		t.Fatalf("models after one appeared: %+v", models)
 	}
 
 	// Routing ranks it by those limits, as it does every provider's accounts.

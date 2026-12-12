@@ -2,17 +2,23 @@ import { unrecovered } from "./activity";
 import type { Problem, ProviderModel, ProviderReport } from "./types";
 
 const HOUR = 3_600_000;
+/** How long a model that appeared on an account's list is called new. */
+const NEW_FOR = 14 * 24 * HOUR;
 
 /**
  * What sets a model apart in a provider's list:
- * - "new": an account reports it and the hub's catalogue does not have it yet.
+ * - "new": its accounts began listing it in the last two weeks.
  * - "only": one account of several serves it.
  * - "unlisted": the provider's accounts say what they have, and none says this.
  */
 export type ModelMark = "new" | "only" | "unlisted";
 
-export function modelMark(model: ProviderModel, provider: ProviderReport): ModelMark | null {
-  if (model.reported && !model.in_catalogue) return "new";
+export function modelMark(
+  model: ProviderModel,
+  provider: ProviderReport,
+  now: number,
+): ModelMark | null {
+  if (model.first_seen && now - model.first_seen * 1000 < NEW_FOR) return "new";
   if (provider.accounts > 1 && model.accounts.length === 1) return "only";
   // While an account has not answered, a model it may yet list is not unlisted.
   const allRead = provider.lists_models && (provider.models_unread ?? []).length === 0;
@@ -23,9 +29,9 @@ export function modelMark(model: ProviderModel, provider: ProviderReport): Model
 const ORDER: Record<ModelMark, number> = { new: 0, only: 1, unlisted: 3 };
 
 /** A provider's models, the ones worth noticing first and the ones nobody lists last. */
-export function sortedModels(provider: ProviderReport): ProviderModel[] {
+export function sortedModels(provider: ProviderReport, now: number): ProviderModel[] {
   const rank = (model: ProviderModel) => {
-    const mark = modelMark(model, provider);
+    const mark = modelMark(model, provider, now);
     return mark ? ORDER[mark] : 2;
   };
   // The hub's own order, newest first, is kept within a rank.
@@ -35,9 +41,9 @@ export function sortedModels(provider: ProviderReport): ProviderModel[] {
     .map((entry) => entry.model);
 }
 
-/** Models newer than the hub's catalogue: the ones named while the list is closed. */
-export function newModels(provider: ProviderReport): ProviderModel[] {
-  return provider.models.filter((model) => modelMark(model, provider) === "new");
+/** Models that appeared lately: the ones named while the list is closed. */
+export function newModels(provider: ProviderReport, now: number): ProviderModel[] {
+  return provider.models.filter((model) => modelMark(model, provider, now) === "new");
 }
 
 /** Something wrong with a provider, for a pill in its header. */

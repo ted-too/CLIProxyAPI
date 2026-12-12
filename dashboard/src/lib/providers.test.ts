@@ -42,20 +42,26 @@ const problem = (over: Partial<Problem>): Problem => ({
 });
 
 describe("modelMark", () => {
-  it("marks what an account reports beyond the catalogue as new", () => {
-    expect(modelMark(model("gpt-6.3-astra", { in_catalogue: false }), provider())).toBe("new");
+  it("marks a model its accounts began listing lately as new", () => {
+    const days = (n: number) => Math.floor((NOW - n * 86_400_000) / 1000);
+    expect(modelMark(model("gpt-6.3-astra", { first_seen: days(3) }), provider(), NOW)).toBe("new");
+    expect(modelMark(model("gpt-6.3-astra", { first_seen: days(30) }), provider(), NOW)).toBeNull();
+    // One that was there from the first read has no date, and is not new.
+    expect(modelMark(model("gated", { in_catalogue: false }), provider(), NOW)).toBeNull();
   });
 
   it("marks a model one account of several serves", () => {
-    expect(modelMark(model("mythos", { accounts: ["a"] }), provider())).toBe("only");
-    expect(modelMark(model("mythos", { accounts: ["a"] }), provider({ accounts: 1 }))).toBeNull();
+    expect(modelMark(model("mythos", { accounts: ["a"] }), provider(), NOW)).toBe("only");
+    expect(
+      modelMark(model("mythos", { accounts: ["a"] }), provider({ accounts: 1 }), NOW),
+    ).toBeNull();
   });
 
   it("marks a catalogue model no account lists, once every account has answered", () => {
     const old = model("old", { reported: false });
-    expect(modelMark(old, provider())).toBe("unlisted");
-    expect(modelMark(old, provider({ models_unread: ["b"] }))).toBeNull();
-    expect(modelMark(old, provider({ lists_models: false }))).toBeNull();
+    expect(modelMark(old, provider(), NOW)).toBe("unlisted");
+    expect(modelMark(old, provider({ models_unread: ["b"] }), NOW)).toBeNull();
+    expect(modelMark(old, provider({ lists_models: false }), NOW)).toBeNull();
   });
 });
 
@@ -66,18 +72,18 @@ describe("sortedModels", () => {
         model("plain"),
         model("old", { reported: false }),
         model("only", { accounts: ["a"] }),
-        model("new", { in_catalogue: false }),
+        model("new", { first_seen: Math.floor(NOW / 1000) - 3600 }),
         model("plain-2"),
       ],
     });
-    expect(sortedModels(report).map((m) => m.id)).toEqual([
+    expect(sortedModels(report, NOW).map((m) => m.id)).toEqual([
       "new",
       "only",
       "plain",
       "plain-2",
       "old",
     ]);
-    expect(newModels(report).map((m) => m.id)).toEqual(["new"]);
+    expect(newModels(report, NOW).map((m) => m.id)).toEqual(["new"]);
   });
 });
 
