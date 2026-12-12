@@ -26,7 +26,7 @@ import {
   type ChartMarker,
   type ChartSeries,
 } from "@/components/time-chart";
-import { BrandIcon, Pill, SmallButton, Tip, providerColor } from "@/components/ui";
+import { BrandIcon, Pill, SmallButton, Tip, TipRows, providerColor } from "@/components/ui";
 import {
   ago,
   formatDate,
@@ -262,7 +262,7 @@ export function ProviderSection({
       key: account.authIndex,
       windows: account.windows,
       lastUsed,
-      note: account.action?.message ?? account.error ?? "The hub has not read this account yet.",
+      note: account.action?.message ?? account.error ?? "Not read yet",
       lead: (
         <div className="flex min-w-0 items-center gap-3">
           <span
@@ -288,7 +288,7 @@ export function ProviderSection({
             </Link>
             {account.size !== 1 && (
               <Tip
-                text={`A ${account.size}x plan: each percent of it counts ${account.size} times in the pool.`}
+                text={`${account.size}x plan: counts ${account.size} times in the pool`}
                 className="text-xs tabular-nums text-ink-subtle"
               >
                 {account.size}×
@@ -298,7 +298,7 @@ export function ProviderSection({
               <Pill
                 tone="neutral"
                 icon={<Pause aria-hidden size={11} />}
-                tip="Paused: takes no new conversations until you resume it."
+                tip="No new conversations until resumed"
               >
                 Paused
               </Pill>
@@ -309,8 +309,8 @@ export function ProviderSection({
                 icon={<ArrowRight aria-hidden size={12} />}
                 tip={
                   basis === "unstarted"
-                    ? "Its weekly clock has not started. The next new conversation goes here to start it."
-                    : "The next new conversation goes to this account."
+                    ? "Next new conversation goes here, to start its week"
+                    : "Next new conversation goes here"
                 }
               >
                 Next
@@ -320,7 +320,11 @@ export function ProviderSection({
               <Pill
                 tone="bad"
                 icon={<Ban aria-hidden size={11} />}
-                tip={`Used up: ${usedUp.map((window) => limitName(window, provider)).join(" and ")}.`}
+                {...(usedUp.length > 1
+                  ? {
+                      tip: `Used up: ${usedUp.map((window) => limitName(window, provider)).join(" and ")}`,
+                    }
+                  : {})}
               >
                 {usedUp.length === 1
                   ? limitName(usedUp[0] as QuotaWindow, provider)
@@ -331,7 +335,7 @@ export function ProviderSection({
               <Pill
                 tone="neutral"
                 icon={<Gauge aria-hidden size={12} />}
-                tip="The work already on it uses its quota up before it refills, so new conversations go first to accounts that would be left with quota."
+                tip="Runs out before it refills at this pace"
               >
                 On pace
               </Pill>
@@ -340,7 +344,7 @@ export function ProviderSection({
               <Pill
                 tone="warning"
                 icon={<ShieldAlert aria-hidden size={12} />}
-                tip="Inside its reserve: only used when no other account has room."
+                tip="In reserve: used only when others are full"
               >
                 Reserve
               </Pill>
@@ -349,16 +353,21 @@ export function ProviderSection({
               <Pill
                 tone={basis === "held" ? "warning" : "neutral"}
                 icon={<Lock aria-hidden size={11} />}
-                tip={`${holding
-                  .map(
-                    (window) =>
-                      `${limitName(window, provider)}: ${holdSentence(window.hold as QuotaHold)}`,
-                  )
-                  .join(" ")} ${
-                  basis === "held"
-                    ? "It is inside that share now, so other models go to another account."
-                    : "Other models go to another account once less than that is left."
-                }`}
+                tip={
+                  <span className="flex flex-col gap-1.5">
+                    <TipRows
+                      rows={holding.map((window) => ({
+                        label: limitName(window, provider),
+                        value: holdSentence(window.hold as QuotaHold),
+                      }))}
+                    />
+                    <span>
+                      {basis === "held"
+                        ? "Other models go elsewhere now"
+                        : "Other models leave below it"}
+                    </span>
+                  </span>
+                }
               >
                 {basis === "held" ? "Held" : "Holding"}
               </Pill>
@@ -447,27 +456,24 @@ export function ProviderSection({
         <dl className="grid grid-cols-2 gap-x-10 gap-y-3 sm:grid-cols-4">
           <Stat
             label={`Burn · ${burn.known && burn.spanMs < burnHours * HOUR - 5 * 60_000 ? span(burn.spanMs) : `${burnHours}h`}`}
-            title="Percent of one account's week used per hour, across the pool."
+            title="Pool use per hour, in one account's weeks"
           >
             {burn.known ? `${percent(burn.perHour, 1)}/h` : "–"}
           </Stat>
-          <Stat
-            label="Reserves hit"
-            title="When no account has room above its reserve and work starts eating into reserves."
-          >
+          <Stat label="Reserves hit" title="When every account is down to its reserve">
             {projection.reserveReached === null
               ? notYet
               : shortWhen(projection.reserveReached, now)}
           </Stat>
-          <Stat label="Pool empty" title="When every account is out at once, at this burn rate.">
+          <Stat label="Pool empty" title="When all accounts run out, at this burn">
             {projection.poolEmpty === null ? notYet : shortWhen(projection.poolEmpty, now)}
           </Stat>
           <Stat
             label="Next refill"
             title={
               projection.nextReset === null
-                ? "No weekly limit resets in the next 14 days."
-                : `${name(byIndex(projection.nextReset.authIndex))}: what its weekly limit is projected to give back when it resets.`
+                ? "No weekly refill within 14 days"
+                : `${name(byIndex(projection.nextReset.authIndex))} weekly refill, projected`
             }
           >
             {projection.nextReset === null
@@ -652,7 +658,7 @@ function BankedBadge({
     <Pill
       tone="banked"
       icon={<PiggyBank aria-hidden size={12} />}
-      tip={`${reset.count} banked reset${reset.count === 1 ? "" : "s"}${refills.length > 0 ? ` for the ${refills.join(" and ")} limit${refills.length === 1 ? "" : "s"}` : ""}${expires === null ? "" : `, until ${formatDate(expires)}`}.${reset.usable ? "" : " Not redeemable right now."}`}
+      tip={`${reset.count} banked ${refills.length > 0 ? `${refills.join(" and ")} ` : ""}reset${reset.count === 1 ? "" : "s"}${reset.usable ? "" : ". Not redeemable now"}`}
     >
       {reset.count}
       {expires !== null && <span className="opacity-75">· {formatDate(expires)}</span>}

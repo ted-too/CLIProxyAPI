@@ -134,10 +134,7 @@ function SettingsPage() {
                 >
                   {revealed ? <EyeOff aria-hidden size={16} /> : <Eye aria-hidden size={16} />}
                 </button>
-                <Tip
-                  text="Adds a key beside the current one, so nothing is cut off. Move your clients to it, then retire the old key."
-                  tabStop={false}
-                >
+                <Tip text="Adds a key; the current one keeps working" tabStop={false}>
                   <button
                     type="button"
                     className="btn press"
@@ -170,7 +167,7 @@ function SettingsPage() {
                     {show(entry)}
                   </code>
                   {fresh.includes(entry) && (
-                    <Pill tone="good" tip="Added just now. Clients below are set up with it.">
+                    <Pill tone="good" tip="Clients below now use this key">
                       New
                     </Pill>
                   )}
@@ -179,7 +176,7 @@ function SettingsPage() {
                   <Tip
                     text={
                       list.length === 1
-                        ? "The only key. Add a new one before retiring it."
+                        ? "Only key. Add another first"
                         : "Retire: clients still using it stop at once."
                     }
                     tabStop={false}
@@ -202,7 +199,7 @@ function SettingsPage() {
             </ul>
             {keys.isError && (
               <p role="alert" className="mt-3 text-[13px] text-warning">
-                The keys could not be read again: {keys.error.message}
+                Could not reload keys: {keys.error.message}
               </p>
             )}
             {save.isError && retiring === null && (
@@ -283,7 +280,7 @@ function SettingsPage() {
         open={retiring !== null}
         onClose={() => setRetiring(null)}
         title={`Retire ${retiring ? mask(retiring).slice(-8) : "the key"}?`}
-        description="Clients still using it stop at once, mid-task. This dashboard keeps working."
+        description="Clients on it stop at once. Dashboard unaffected."
       >
         {save.isError && (
           <p role="alert" className="mb-3 text-[13px] text-critical">

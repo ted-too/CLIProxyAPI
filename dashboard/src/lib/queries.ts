@@ -45,6 +45,14 @@ export const activityQuery = (minutes = 60) =>
     placeholderData: (previous) => previous,
   });
 
+/** What each provider offers. It changes when an account's model list is read, every few hours. */
+export const providersQuery = queryOptions({
+  queryKey: ["providers"],
+  queryFn: api.providers,
+  refetchInterval: 60 * SECOND,
+  staleTime: 30 * SECOND,
+});
+
 export const credentialsQuery = queryOptions({
   queryKey: ["credentials"],
   queryFn: api.credentials,

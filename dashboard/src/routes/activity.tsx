@@ -80,7 +80,7 @@ function fixedWhy(conversation: LiveConversation, name: (authIndex: string) => s
   if (!conversation.fixed) return "";
   if (conversation.fixed === "only_account") {
     const current = conversation.bound_auth_index || conversation.auth_index;
-    return `Only ${name(current)} has ${modelName(conversation.model) || "this model"}.`;
+    return `Only ${name(current)} has ${modelName(conversation.model) || "this model"}`;
   }
   if (conversation.fixed === "no_room") return "No other account has room for it.";
   return "It has nowhere else to go.";
@@ -479,10 +479,7 @@ function ConversationRow({
                 {conversation.model || "Unknown"}
               </span>
               {side > 0 && (
-                <Tip
-                  text="Subagents and side calls it started. This row's numbers include them."
-                  tabStop={false}
-                >
+                <Tip text="Subagents and side calls, counted in this row" tabStop={false}>
                   <button
                     type="button"
                     className="tag press inline-flex items-center gap-1 outline-none focus-visible:ring-2 focus-visible:ring-line-strong"
@@ -503,7 +500,7 @@ function ConversationRow({
                 <Pill
                   tone="warning"
                   icon={<RefreshCcw aria-hidden size={11} />}
-                  tip="It keeps writing its prompt to cache instead of reading it back, on the same account and without long pauses. Caching is not holding for it."
+                  tip="Rewrites its cache each turn instead of reading it"
                 >
                   Rewriting
                 </Pill>
@@ -512,7 +509,7 @@ function ConversationRow({
                 <Pill
                   tone="neutral"
                   icon={<ArrowLeftRight aria-hidden size={11} />}
-                  tip="Times it has changed account. Each one sends its prompt again uncached."
+                  tip="Times moved. Each resends its prompt uncached"
                 >
                   {conversation.moves}
                 </Pill>
@@ -521,7 +518,12 @@ function ConversationRow({
                 <Pill
                   tone="neutral"
                   icon={<Snowflake aria-hidden size={11} />}
-                  tip={`Quiet for longer than its prompt stays cached (${lifetime(conversation.cache_seconds ?? 0)}). Its next request goes to whichever account is next in line.`}
+                  tip={
+                    <span className="flex flex-col">
+                      <span>Idle past its {lifetime(conversation.cache_seconds ?? 0)} cache</span>
+                      <span>Next request may change account</span>
+                    </span>
+                  }
                 >
                   Cold
                 </Pill>
@@ -614,7 +616,12 @@ function ShortRow({
             <p className="flex items-center gap-2">
               <span className="font-medium text-ink">Short calls</span>
               <Tip
-                text="One or two requests each, with no conversation to fold under: a client naming a chat, a quick check. A new conversation is here until its third request."
+                text={
+                  <span className="flex flex-col">
+                    <span>One or two requests each, like naming a chat</span>
+                    <span>New conversations sit here until request 3</span>
+                  </span>
+                }
                 tabStop={false}
               >
                 <button
@@ -672,6 +679,8 @@ function ProblemRow({
   const cause = problem.cause ? problemKind(problem.cause) : null;
   const last = parseTime(problem.last_at);
   const moved = problem.kind === "moved";
+  // A model nobody offers was refused before any account was asked.
+  const unknown = problem.kind === "unknown_model";
   const back = Math.min(problem.recovered, problem.count);
   return (
     <li className="flex items-center gap-3 py-3">
@@ -694,7 +703,10 @@ function ProblemRow({
             </Tip>
           )}
         </p>
-        <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-subtle">
+        {unknown && <p className="mt-0.5 truncate text-xs text-ink-subtle">{problem.model}</p>}
+        <p
+          className={`mt-0.5 min-w-0 items-center gap-1.5 text-xs text-ink-subtle ${unknown ? "hidden" : "flex"}`}
+        >
           <BrandIcon provider={problem.provider} size={12} className="shrink-0" />
           {moved && problem.from_auth_index && (
             <>
@@ -716,22 +728,32 @@ function ProblemRow({
         <Pill
           tone="neutral"
           icon={<cause.Icon aria-hidden size={11} />}
-          tip={`Why it left the account it was on. ${cause.what}`}
+          tip={`Why it moved: ${cause.what}`}
         >
           {cause.label}
         </Pill>
+      )}
+      {unknown && back === 0 && (
+        <Link
+          to="/accounts"
+          search={{ models: "open" }}
+          className="link-more inline-flex shrink-0 items-center gap-1 no-underline"
+        >
+          Models
+          <ArrowRight aria-hidden size={12} />
+        </Link>
       )}
       {!moved && back > 0 && (
         <Pill
           tone={back === problem.count ? "good" : "neutral"}
           icon={<Check aria-hidden size={11} />}
-          tip={
-            back === problem.count
-              ? "Each of these was tried again and went through."
-              : `${back} of ${problem.count} were tried again and went through.`
-          }
+          tip={unknown ? "Served since" : "Retried and went through"}
         >
-          {back === problem.count ? "Recovered" : `${back} of ${problem.count}`}
+          {unknown
+            ? "Offered now"
+            : back === problem.count
+              ? "Recovered"
+              : `${back} of ${problem.count}`}
         </Pill>
       )}
       <span className="w-10 shrink-0 text-right text-xs tabular-nums text-ink-subtle">
@@ -772,7 +794,7 @@ function MoveDialog({
       open
       onClose={onClose}
       title={`Move ${conversation.model || "this conversation"}?`}
-      description={`${where} Its next prompt${prompt > 0 ? `, about ${compact(prompt)} tokens,` : ""} is sent again uncached.`}
+      description={`${where} ${prompt > 0 ? `Resends about ${compact(prompt)} tokens uncached.` : "Resends its prompt uncached."}`}
     >
       {error && (
         <p role="alert" className="mb-3 text-[13px] text-critical">

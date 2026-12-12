@@ -14,7 +14,7 @@ import {
 import type { QuotaHold, QuotaWindow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { Tip } from "./ui";
+import { Tip, TipRows } from "./ui";
 
 /** What a provider's own models are called when a limit covers "everything but" some others. */
 const OWN_MODELS: Record<string, string> = { antigravity: "Gemini" };
@@ -43,34 +43,29 @@ export function familyName(models: string[], provider: string): string {
   );
 }
 
-/** What a hold keeps and for whom, as one sentence. */
+/** What a hold keeps and for whom, in a few words. */
 export function holdSentence(hold: QuotaHold): string {
   const count = hold.conversations === 1 ? "a live" : `${hold.conversations} live`;
   const noun = hold.conversations === 1 ? "conversation" : "conversations";
-  return `The last ${percent(hold.percent, 0)} is kept for ${count} ${listOf(hold.models.map(modelName))} ${noun}, which no other account can serve.`;
+  return `Last ${percent(hold.percent, 0)} kept for ${count} ${listOf(hold.models.map(modelName))} ${noun}`;
 }
 
-/** One line of a bar's legend: the tick as it is drawn on the bar, and what it marks. */
+/** A tick as it is drawn on the bar, beside the row of the legend it stands for. */
 function Mark({
   tone,
   pin = false,
-  children,
 }: {
   tone: string;
   /** The hold's tick has a head, so it is not taken for the reserve's. */
   pin?: boolean;
-  children: ReactNode;
 }) {
   return (
-    <span className="flex items-start gap-2.5">
-      <span aria-hidden className={cn("relative mt-1 h-3 w-0.5 shrink-0 rounded-full", tone)}>
-        {pin && (
-          <span
-            className={cn("absolute -top-1 left-1/2 size-1.5 -translate-x-1/2 rounded-full", tone)}
-          />
-        )}
-      </span>
-      <span>{children}</span>
+    <span aria-hidden className={cn("relative h-3 w-0.5 shrink-0 rounded-full", tone)}>
+      {pin && (
+        <span
+          className={cn("absolute -top-1 left-1/2 size-1.5 -translate-x-1/2 rounded-full", tone)}
+        />
+      )}
     </span>
   );
 }
@@ -90,6 +85,7 @@ function forecastOf(window: QuotaWindow, used: number, now: number): Forecast | 
 
 /** What a limit's bar shows: how much is left, where it is heading, and what each tick on it marks. */
 function LimitTip({
+  name,
   window,
   left,
   hold,
@@ -98,6 +94,7 @@ function LimitTip({
   lastUsed,
   now,
 }: {
+  name: string;
   window: QuotaWindow;
   left: number;
   hold: QuotaHold | undefined;
@@ -108,38 +105,37 @@ function LimitTip({
   now: number;
 }) {
   const reserve = window.reserve_percent ?? 0;
+  const rows: { label: string; value: ReactNode; mark?: ReactNode }[] = [];
+  if (forecast) {
+    rows.push({ label: "Pace", value: `${percent(forecast.pace, 1)}/h` });
+    if ("emptyAt" in forecast) {
+      rows.push({ label: "Runs out", value: shortWhen(forecast.emptyAt, now) });
+      if (reset !== null && reset > forecast.emptyAt)
+        rows.push({ label: "Empty for", value: span(reset - forecast.emptyAt) });
+    } else if (forecast.unused >= 1) {
+      rows.push({ label: "Unused", value: `${percent(forecast.unused, 0)} at refill` });
+    }
+  }
+  if (lastUsed !== undefined)
+    rows.push({ label: "Last week", value: `${percent(Math.max(0, 100 - lastUsed), 0)} unused` });
+  if (reserve > 0)
+    rows.push({
+      label: "Reserve",
+      value: `${percent(reserve, 0)}${window.pace_from ? ", borrowed pace" : ""}`,
+      mark: <Mark tone="bg-white/50" />,
+    });
+  if (hold)
+    rows.push({
+      label: "Hold",
+      value: `${percent(hold.percent, 0)} for ${listOf(hold.models.map(modelName))}`,
+      mark: <Mark tone="bg-white" pin />,
+    });
   return (
     <span className="flex flex-col gap-1.5">
       <span>
-        {window.label}: {percent(left, 0)} left
+        {name} · {percent(left, 0)} left
       </span>
-      {forecast && (
-        <span>
-          Filling at {percent(forecast.pace, 1)} an hour over the last day.{" "}
-          {"emptyAt" in forecast
-            ? `At that pace it runs out ${shortWhen(forecast.emptyAt, now)}${
-                reset !== null && reset > forecast.emptyAt
-                  ? `, ${span(reset - forecast.emptyAt)} before it refills`
-                  : ""
-              }. New conversations go to accounts that would be left with quota.`
-            : `At that pace ${percent(forecast.unused, 0)} is unused when it refills, and lost.`}
-        </span>
-      )}
-      {lastUsed !== undefined && (
-        <span>Its last week ended with {percent(Math.max(0, 100 - lastUsed), 0)} unused.</span>
-      )}
-      {reserve > 0 && (
-        <Mark tone="bg-white/50">
-          Reserve {percent(reserve, 0)}. Below it, new conversations go to other accounts
-          {window.pace_from ? ". Sized from another account's pace" : ""}.
-        </Mark>
-      )}
-      {hold && (
-        <Mark tone="bg-white" pin>
-          Hold {percent(hold.percent, 0)}. Kept for {listOf(hold.models.map(modelName))}, which only
-          this account has. Below it, other models move away.
-        </Mark>
-      )}
+      {rows.length > 0 && <TipRows rows={rows} />}
     </span>
   );
 }
@@ -218,6 +214,7 @@ function LimitCell({
       <Tip
         text={
           <LimitTip
+            name={name}
             window={window}
             left={left}
             hold={hold}
@@ -272,7 +269,7 @@ function LimitCell({
         title={
           started && reset !== null
             ? `Refills ${formatMoment(reset)}, ${relative(reset, now)}`
-            : "Full. Its clock starts on first use."
+            : "Clock starts on first use"
         }
       >
         {started && reset !== null ? (

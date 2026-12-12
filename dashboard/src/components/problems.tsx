@@ -5,6 +5,7 @@ import {
   Flame,
   Hourglass,
   KeyRound,
+  PackageSearch,
   Scissors,
   ServerCrash,
   Unplug,
@@ -56,7 +57,7 @@ const KINDS: Record<string, KindMeta> = {
     plural: "bad requests",
     Icon: FileWarning,
     tone: "neutral",
-    what: "The request itself was refused; no other account would have done better.",
+    what: "Bad request; any account would refuse it.",
   },
   truncated: {
     label: "Cut off",
@@ -77,8 +78,16 @@ const KINDS: Record<string, KindMeta> = {
     plural: "moved",
     Icon: ArrowRightLeft,
     tone: "info",
-    what: "The conversation changed account, so its next prompt was sent uncached.",
+    what: "Changed account. Next prompt sent uncached.",
   },
+};
+
+KINDS["unknown_model"] = {
+  label: "Unknown model",
+  plural: "unknown models",
+  Icon: PackageSearch,
+  tone: "warning",
+  what: "No account offers this model.",
 };
 
 const UNKNOWN: KindMeta = {

@@ -33,9 +33,7 @@ export function SignIn() {
               <HubMark className="size-[22px] shrink-0" />
               <h1 className="card-title">Sign in to {host || "the hub"}</h1>
             </header>
-            <p className="text-[13px] leading-5 text-ink-muted">
-              Enter the management key. It is kept in this browser only.
-            </p>
+            <p className="text-[13px] leading-5 text-ink-muted">Kept in this browser only.</p>
             <div className="fields mt-4">
               <label className="field">
                 <span className="field-label">Management key</span>

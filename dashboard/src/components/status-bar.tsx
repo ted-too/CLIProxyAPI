@@ -5,6 +5,7 @@ import {
   CircleHelp,
   LoaderCircle,
   LogIn,
+  PackageSearch,
   PiggyBank,
   RotateCw,
   ServerCrash,
@@ -23,6 +24,7 @@ import { failingNow } from "@/lib/activity";
 import { ApiError } from "@/lib/api";
 import { maskLabel, parseTime, providerName, shortWhen } from "@/lib/format";
 import { useHubInfo } from "@/lib/hub-info";
+import { unknownModels } from "@/lib/providers";
 import { activityQuery, credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import { useNow } from "@/lib/use-now";
@@ -46,6 +48,8 @@ type Item = {
   provider?: string;
   href?: string;
   activity?: boolean;
+  /** Dealt with by looking at what the providers offer. */
+  models?: boolean;
 };
 
 // The same height and type as the page's other buttons. In a narrow bar a chip is its icon and count.
@@ -107,7 +111,7 @@ export function StatusBar() {
         tone: "critical",
         Icon: ServerCrash,
         label: "Hub error",
-        what: "The hub answered with an error, so this page may be out of date",
+        what: "Page may be stale",
       },
       hubError.message,
     );
@@ -121,10 +125,25 @@ export function StatusBar() {
         tone: "critical",
         Icon: Zap,
         label: "Failing",
-        what: "Not recovered in the last 10 min",
+        what: "Not recovered in 10 min",
         activity: true,
       },
       `${count} ${problemKind(kind).plural}`,
+    );
+  }
+
+  // A model a client keeps asking for that no account offers.
+  for (const model of unknownModels(activity.data?.problems ?? [], now)) {
+    add(
+      {
+        key: "unknown-model",
+        tone: "warning",
+        Icon: PackageSearch,
+        label: "Unknown model",
+        what: "Asked for, not offered",
+        models: true,
+      },
+      model,
     );
   }
 
@@ -145,7 +164,7 @@ export function StatusBar() {
           tone: "critical",
           Icon: LogIn,
           label: "Sign in",
-          what: "The provider wants a new sign-in",
+          what: "Needs a new sign-in",
           account: file.auth_index,
         },
         name(file.email || file.name),
@@ -159,7 +178,7 @@ export function StatusBar() {
           tone: "critical",
           Icon: CircleAlert,
           label: "Down",
-          what: "The hub cannot use",
+          what: "Unusable",
           account: file.auth_index,
         },
         name(file.email || file.name),
@@ -175,7 +194,7 @@ export function StatusBar() {
           tone: "warning",
           Icon: ShieldAlert,
           label: "Verify",
-          what: "Google wants the account verified",
+          what: "Google wants verification",
           account: account.auth_index,
           ...(account.action.url ? { href: account.action.url } : {}),
         },
@@ -188,7 +207,7 @@ export function StatusBar() {
           tone: "warning",
           Icon: CircleHelp,
           label: "Unread",
-          what: "The hub cannot read the limits of",
+          what: "Limits unreadable",
           account: account.auth_index,
         },
         name(account.label),
@@ -204,7 +223,7 @@ export function StatusBar() {
         tone: advice.urgency === "urgent" ? "critical" : "warning",
         Icon: PiggyBank,
         label: "Redeem",
-        what: "A banked reset is worth redeeming",
+        what: "Worth redeeming",
         provider: advice.provider,
       },
       `${name(advice.label)}${by === null ? "" : ` by ${shortWhen(by, now)}`}`,
@@ -224,7 +243,7 @@ export function StatusBar() {
         tone: "critical",
         brand: routing.provider,
         label: family ? `${family} full` : "Full",
-        what: "Requests fail until a limit refills. Every account is used up",
+        what: "Requests fail until a refill",
         provider: routing.provider,
       },
       family
@@ -291,10 +310,7 @@ export function StatusBar() {
             <ul className="flex min-w-0 flex-1 items-center justify-end gap-2">
               {list.map((item) => (
                 <li key={item.key} className="min-w-0">
-                  <Tip
-                    text={`${item.label}. ${item.what}: ${item.detail.join(", ")}.`}
-                    tabStop={false}
-                  >
+                  <Tip text={`${item.what}: ${item.detail.join(", ")}`} tabStop={false}>
                     <Chip item={item}>
                       {item.brand ? (
                         <BrandIcon provider={item.brand} size={16} />
@@ -343,6 +359,13 @@ function Chip({ item, children }: { item: Item; children: ReactNode }) {
   if (item.activity) {
     return (
       <Link to="/activity" search={{ show: "failures", since: 1 }} className={CHIP}>
+        {children}
+      </Link>
+    );
+  }
+  if (item.models) {
+    return (
+      <Link to="/accounts" search={{ models: "open" }} className={CHIP}>
         {children}
       </Link>
     );

@@ -4,6 +4,7 @@ import type {
   ActivityReport,
   CacheReport,
   CredentialList,
+  ProvidersReport,
   QuotaHistory,
   QuotaReport,
 } from "./types";
@@ -103,6 +104,15 @@ export const api = {
     request<QuotaHistory>(`/routing/quota/history?days=${days}`).then(tidyHistory),
   cache: (days: number) =>
     request<CacheReport>(`/observability/cache?days=${days}&limit=100`).then(tidyCache),
+  /** What the hub can read from each provider and the models it offers. Asks no provider. */
+  providers: () =>
+    request<ProvidersReport>("/providers").then((report) => ({
+      ...report,
+      providers: (report.providers ?? []).map((provider) => ({
+        ...provider,
+        models: provider.models ?? [],
+      })),
+    })),
   /** Conversations of the last so many minutes and problems of the last day. Asks no provider. */
   activity: (minutes: number) =>
     request<ActivityReport>(`/observability/activity?minutes=${minutes}&hours=24`).then(

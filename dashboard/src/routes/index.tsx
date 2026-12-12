@@ -194,10 +194,7 @@ function QuotaPage() {
               options={BURN_HOURS.map((hours) => ({ id: String(hours), label: `${hours}h` }))}
             />
           </Control>
-          <Control
-            label="Future"
-            tip="Use from now on, compared with the measured burn rate: none, half, the same, or double."
-          >
+          <Control label="Future" tip="Future use as a multiple of today's burn">
             <Segmented
               label="Future use, compared with now"
               value={String(future)}
@@ -248,9 +245,7 @@ function QuotaPage() {
           </p>
         )}
         {report && shown.length === 0 && (
-          <Empty title="No accounts report quota yet">
-            Add an account, or wait for the first request to pass through the hub.
-          </Empty>
+          <Empty title="No accounts report quota yet">Add an account or send a request</Empty>
         )}
 
         {/* While newer history loads, the charts keep what they had. */}
@@ -286,12 +281,12 @@ function QuotaPage() {
               How these numbers work
             </summary>
             <p className="mt-2 max-w-[90ch]">
-              Each account's weekly limit counts as 100% times its plan size (set on the Accounts
-              page), so a 10x and a 5x make 1500%. The hub reads a provider when a conversation uses
-              an account or when you open this page, at most every{" "}
-              {Math.round(report.min_refresh_interval_seconds / 60)} minutes per account, never
-              while idle. Projections assume a steady burn rate, follow the routing order, and leave
-              out banked resets and 5-hour limits.
+              Each account counts 100% × plan size: 10x + 5x = 1500%.
+              <br />
+              Read on use or on page open, at most every{" "}
+              {Math.round(report.min_refresh_interval_seconds / 60)} min per account.
+              <br />
+              Projections skip banked resets and 5-hour limits.
             </p>
           </details>
         )}

@@ -9,6 +9,7 @@ import {
   Moon,
   Pause,
   Plus,
+  RefreshCwOff,
   Scale,
   ShieldAlert,
   Trash2,
@@ -29,6 +30,8 @@ import { Segmented } from "@/components/analytics-dashboard/ui";
 import { limitName } from "@/components/limits";
 import { Modal } from "@/components/modal";
 import { PageHeader } from "@/components/page-header";
+import { problemKind } from "@/components/problems";
+import { ProviderModels } from "@/components/provider-models";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
 import {
@@ -40,6 +43,7 @@ import {
   SmallButton,
   Spinner,
   Tip,
+  TipRows,
   providerColor,
 } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -54,16 +58,20 @@ import {
   shortWhen,
 } from "@/lib/format";
 import { tightestWindow } from "@/lib/pool";
-import { credentialsQuery, quotaQuery } from "@/lib/queries";
+import { providerIssues, type ProviderIssue } from "@/lib/providers";
+import { activityQuery, credentialsQuery, providersQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import type { Credential, QuotaAccount, QuotaWindow } from "@/lib/types";
 import { useNow } from "@/lib/use-now";
 
-type Search = { focus?: string };
+/** `models: "open"` arrives with every provider's model list open. */
+type Search = { focus?: string; models?: "open" };
 
 export const Route = createFileRoute("/accounts")({
-  validateSearch: (search: Record<string, unknown>): Search =>
-    typeof search["focus"] === "string" ? { focus: search["focus"] } : {},
+  validateSearch: (search: Record<string, unknown>): Search => ({
+    ...(typeof search["focus"] === "string" ? { focus: search["focus"] } : {}),
+    ...(search["models"] === "open" ? { models: "open" as const } : {}),
+  }),
   component: AccountsPage,
 });
 
@@ -84,7 +92,13 @@ function AccountsPage() {
   const [managing, setManaging] = useState<string | null>(null);
   /** A sign-in in progress: the accounts there before it, and the one being signed in again, if any. */
   const [signIn, setSignIn] = useState<{ before: string[]; renewing?: Credential } | null>(null);
-  const { focus } = Route.useSearch();
+  const { focus, models: modelsSearch } = Route.useSearch();
+  const offered = useQuery(providersQuery);
+  const activity = useQuery(activityQuery());
+  /** The providers whose model list is open, or all of them when the link said so. */
+  const [openModels, setOpenModels] = useState<Set<string> | "all">(
+    modelsSearch === "open" ? "all" : new Set(),
+  );
   const reload = useCallback(
     () => client.invalidateQueries({ queryKey: credentialsQuery.queryKey }),
     [client],
@@ -122,6 +136,19 @@ function AccountsPage() {
   );
   const managed = files.find((file) => file.auth_index === managing);
   const providers = [...new Set(files.map((file) => file.provider ?? "unknown"))].toSorted();
+  const offeredBy = new Map(
+    (offered.data?.providers ?? []).map((report) => [report.provider, report]),
+  );
+  /** Accounts whose limits the hub has read. */
+  const read = new Set(
+    [...readings.values()]
+      .filter((reading) => reading.checked_at && !reading.checked_at.startsWith("0001"))
+      .map((reading) => reading.auth_index),
+  );
+  const accountName = (authIndex: string) => {
+    const file = files.find((candidate) => candidate.auth_index === authIndex);
+    return file ? maskLabel(labelOf(file), showEmails) : "another account";
+  };
 
   const rowFor = (credential: Credential, provider: string) => {
     const reading = readings.get(credential.auth_index);
@@ -142,14 +169,24 @@ function AccountsPage() {
             <State credential={credential} resting={resting} reading={reading} />
           </div>
           <p className="mt-1 truncate text-xs text-ink-subtle">
-            {reading ? `${reading.size ?? 1}×` : "Not read yet"}
-            {failed > 0 && ` · ${failed.toLocaleString()} failed`}
+            {/* A provider the hub cannot read says so once, in its header. */}
+            {reading
+              ? `${reading.size ?? 1}×`
+              : offeredBy.get(provider)?.reads_limits === false
+                ? ""
+                : "Not read yet"}
+            {failed > 0 && `${reading ? " · " : ""}${failed.toLocaleString()} failed`}
           </p>
         </div>
         {/* The limits themselves are on Quota. Here, only the one that will stop the account first. */}
         <Tightest
           windows={reading?.windows ?? []}
-          note={reading?.action?.message ?? reading?.error ?? ""}
+          // A provider the hub cannot read has no limit to show, which is not a blank.
+          note={
+            reading?.action?.message ??
+            reading?.error ??
+            (offeredBy.get(provider)?.reads_limits === false ? "–" : "")
+          }
           provider={provider}
           now={now}
         />
@@ -199,18 +236,21 @@ function AccountsPage() {
             {(setDisabled.error ?? clearCooldown.error)?.message}
           </p>
         )}
-        {credentials.data && files.length === 0 && (
-          <Empty title="No accounts yet">Add one to start routing requests through the hub.</Empty>
-        )}
+        {credentials.data && files.length === 0 && <Empty title="No accounts yet" />}
 
         {providers.map((provider, index) => {
           const group = files
             .filter((file) => (file.provider ?? "unknown") === provider)
             .toSorted((a, b) => labelOf(a).localeCompare(labelOf(b)));
+          const report = offeredBy.get(provider);
+          const issues = report
+            ? providerIssues(report, activity.data?.problems ?? [], read, now)
+            : [];
+          const modelsOpen = openModels === "all" || openModels.has(provider);
           return (
             <section
               key={provider}
-              className="card enter mb-4 p-6!"
+              className={`card enter mb-4 p-6! ${report && report.models.length > 0 ? "pb-3!" : ""}`}
               style={{ "--i": 2 + index } as CSSProperties}
               aria-labelledby={`${id}-${provider}`}
             >
@@ -224,14 +264,37 @@ function AccountsPage() {
                   <span className="text-[13px] font-normal text-ink-subtle">
                     {group.length} {group.length === 1 ? "account" : "accounts"}
                   </span>
+                  {issues.map((issue) => (
+                    <IssuePill
+                      key={issue.kind === "failing" ? issue.problem : issue.kind}
+                      issue={issue}
+                      provider={provider}
+                      name={accountName}
+                    />
+                  ))}
                 </h2>
-                <Link to="/" search={{ provider }} className="link-more no-underline">
-                  Limits
-                </Link>
+                {report?.reads_limits !== false && (
+                  <Link to="/" search={{ provider }} className="link-more no-underline">
+                    Limits
+                  </Link>
+                )}
               </div>
               <ul className="divide-y divide-line border-t border-line">
                 {group.map((credential) => rowFor(credential, provider))}
               </ul>
+              {report && report.models.length > 0 && (
+                <ProviderModels
+                  provider={report}
+                  name={accountName}
+                  open={modelsOpen}
+                  onToggle={() => {
+                    const next = new Set(openModels === "all" ? providers : openModels);
+                    if (modelsOpen) next.delete(provider);
+                    else next.add(provider);
+                    setOpenModels(next);
+                  }}
+                />
+              )}
             </section>
           );
         })}
@@ -303,6 +366,62 @@ function AccountsPage() {
   );
 }
 
+/** One thing wrong with a provider, in its card's header. A failure links to where failures are listed. */
+function IssuePill({
+  issue,
+  provider,
+  name,
+}: {
+  issue: ProviderIssue;
+  provider: string;
+  name: (authIndex: string) => string;
+}) {
+  if (issue.kind === "limits") {
+    return (
+      <Pill
+        tone="neutral"
+        icon={<CircleAlert aria-hidden size={11} className="text-warning" />}
+        tip={`The hub cannot read ${providerName(provider)} limits`}
+      >
+        Limits unreadable
+      </Pill>
+    );
+  }
+  if (issue.kind === "models") {
+    return (
+      <Pill
+        tone="neutral"
+        icon={<RefreshCwOff aria-hidden size={11} className="text-warning" />}
+        tip={`No list from ${listOf(issue.accounts.map(name))}`}
+      >
+        Model list failing
+      </Pill>
+    );
+  }
+  const kind = problemKind(issue.problem);
+  return (
+    <Link
+      to="/activity"
+      search={{ show: "failures", since: 1 }}
+      className="no-underline outline-none focus-visible:ring-2 focus-visible:ring-line-strong"
+    >
+      <Pill
+        tone="neutral"
+        icon={
+          <kind.Icon
+            aria-hidden
+            size={11}
+            className={kind.tone === "critical" ? "text-critical" : "text-warning"}
+          />
+        }
+        tip="Not recovered in the last hour"
+      >
+        {issue.count} {kind.plural}
+      </Pill>
+    </Link>
+  );
+}
+
 const PLAN_SIZES = [1, 5, 10, 20];
 
 /**
@@ -371,7 +490,7 @@ function ManageRow({
   Icon: LucideIcon;
   title: string;
   note?: string;
-  tip: string;
+  tip: ReactNode;
   /** Colours the icon: a state that is fine, one worth a look, or a dangerous step. */
   tone?: "good" | "warning" | "critical";
   children: ReactNode;
@@ -455,12 +574,22 @@ function ManageAccount({
           {...(suggested ? { tone: "warning" as const } : {})}
           {...(sizeNote ? { note: sizeNote } : {})}
           tip={
-            "Each 1% of this account counts this many times: 5 for a 5x plan. Accounts are added up with it, and a little-used one borrows a sized sibling's pace." +
-            (suggested
-              ? ` ${compact(measured?.tokens_per_percent ?? 0)} tokens moved it 1%: against ${suggested.against}, nearer ${suggested.size}×.`
-              : measured
-                ? ` Measured over ${measured.percent}% of use.`
-                : "")
+            <TipRows
+              rows={[
+                { label: "Counts", value: `${size}× in the pool` },
+                ...(suggested
+                  ? [
+                      {
+                        label: "Per 1%",
+                        value: `${compact(measured?.tokens_per_percent ?? 0)} tokens`,
+                      },
+                      { label: "Against", value: suggested.against },
+                    ]
+                  : measured
+                    ? [{ label: "Measured over", value: `${measured.percent}% of use` }]
+                    : []),
+              ]}
+            />
           }
         >
           {reading ? (
@@ -482,7 +611,12 @@ function ManageAccount({
             Icon={KeyRound}
             title="Only on this account"
             note={listOf(onlyHere.map(modelName))}
-            tip="No other account has these models, so every request for them comes here. While a conversation on one is live, this account keeps a share of its limits for it and other models go elsewhere first."
+            tip={
+              <span className="flex flex-col">
+                <span>All requests for these come here</span>
+                <span>Holds quota while one is live</span>
+              </span>
+            }
           >
             <span className="text-xs tabular-nums text-ink-subtle">
               {onlyHere.length === 1 ? "1 model" : `${onlyHere.length} models`}
@@ -495,8 +629,8 @@ function ManageAccount({
           {...(credential.disabled ? {} : { tone: "good" as const })}
           tip={
             credential.disabled
-              ? "It takes nothing new until you resume it."
-              : "Pausing stops new conversations here and moves the running ones to another account."
+              ? "Takes nothing new until resumed"
+              : "Pause stops new ones and moves running ones"
           }
         >
           <SmallButton
@@ -514,7 +648,7 @@ function ManageAccount({
           <ManageRow
             Icon={Moon}
             title="Resting"
-            tip={`${credential.status_message || "Waiting out a limit the provider reported."} Retry skips the wait.`}
+            tip={`${credential.status_message || "Waiting out a provider limit."} Retry skips the wait.`}
           >
             <SmallButton
               className={wide}
@@ -526,11 +660,7 @@ function ManageAccount({
             </SmallButton>
           </ManageRow>
         )}
-        <ManageRow
-          Icon={LogIn}
-          title="Access"
-          tip="Signs this account in again, for when the provider has dropped its access."
-        >
+        <ManageRow Icon={LogIn} title="Access" tip="Sign in again if the provider dropped access">
           <SmallButton className={wide} disabled={busy} onClick={onSignIn}>
             Sign in
           </SmallButton>
@@ -540,7 +670,12 @@ function ManageAccount({
           title={removing ? "Remove it?" : "Account"}
           {...(removing ? { tone: "critical" as const } : {})}
           {...(removing ? { note: "Sign in to add it back" } : {})}
-          tip="Deletes the hub's sign-in for this account. Its conversations move to other accounts and send their prompts again. To stop using it for a while, pause it."
+          tip={
+            <span className="flex flex-col">
+              <span>Deletes its sign-in</span>
+              <span>Its conversations move and resend uncached</span>
+            </span>
+          }
         >
           {removing ? (
             // Keep sits where "Remove…" was, so a double click does not remove.
@@ -600,10 +735,7 @@ function Tightest({
   const tight = !empty && left <= (window.reserve_percent ?? 0);
   const tone = empty ? "text-critical" : tight ? "text-warning" : "";
   return (
-    <Tip
-      text="The limit that will stop this account first. Every limit is on the Quota page."
-      className="w-[300px] max-w-full flex-col gap-1.5"
-    >
+    <Tip text="First limit to run out" className="w-[300px] max-w-full flex-col gap-1.5">
       <span className="flex items-baseline gap-2 text-xs">
         <span className={`text-[13px] font-medium tabular-nums ${tone || "text-ink"}`}>
           {empty ? "Used up" : `${percent(left, 0)} left`}
@@ -647,7 +779,7 @@ function State({
       <Pill
         tone="neutral"
         icon={<Pause aria-hidden size={11} />}
-        tip="Takes no new conversations until you resume it."
+        tip="No new conversations until resumed"
       >
         Paused
       </Pill>
@@ -655,11 +787,7 @@ function State({
   }
   if (credential.requires_sign_in) {
     return (
-      <Pill
-        tone="bad"
-        icon={<LogIn aria-hidden size={11} />}
-        tip="The provider wants this account signed in again."
-      >
+      <Pill tone="bad" icon={<LogIn aria-hidden size={11} />} tip="Provider wants a new sign-in">
         Sign in
       </Pill>
     );
@@ -680,7 +808,7 @@ function State({
       <Pill
         tone="warning"
         icon={<Moon aria-hidden size={11} />}
-        tip={credential.status_message || "Resting after the provider reported a limit."}
+        tip={credential.status_message || "Waiting out a provider limit"}
       >
         Resting
       </Pill>
@@ -691,7 +819,7 @@ function State({
       <Pill
         tone="bad"
         icon={<CircleAlert aria-hidden size={11} />}
-        tip={credential.status_message || "The hub cannot use this account right now."}
+        tip={credential.status_message || "Hub cannot use it right now"}
       >
         Down
       </Pill>
@@ -794,10 +922,10 @@ function AddAccount({
         title={other ? "A different account signed in" : renewing ? "Signed in" : "Account added"}
         description={
           other
-            ? `${other} was added. ${renewing?.label} still has its old sign-in: try again in a browser signed in to it.`
+            ? `${other} was added instead. Retry in a browser signed in to ${renewing?.label}.`
             : renewing
               ? `${renewing.label} has fresh access.`
-              : "It joins the rotation on the next request."
+              : "In use from the next request"
         }
       >
         <div className="flex justify-end gap-2">
@@ -816,12 +944,7 @@ function AddAccount({
 
   if (!provider) {
     return (
-      <Modal
-        open={open}
-        onClose={close}
-        title="Add an account"
-        description="Choose the provider to sign in to."
-      >
+      <Modal open={open} onClose={close} title="Add an account">
         <div className="grid grid-cols-3 gap-2.5">
           {SIGN_IN_PROVIDERS.map((name) => (
             <button
@@ -844,11 +967,7 @@ function AddAccount({
       open={open}
       onClose={close}
       title={renewing ? `Sign in as ${renewing.label}` : `Sign in to ${providerName(provider)}`}
-      description={
-        renewing
-          ? "Use a browser signed in to this account. The hub never sees your password."
-          : "Two steps. The hub never sees your password."
-      }
+      {...(renewing ? { description: "Use a browser signed in to this account." } : {})}
     >
       <form onSubmit={submit} className="flex flex-col gap-4">
         <div className="flex items-center gap-3 rounded-xl bg-fill p-3">
@@ -887,7 +1006,7 @@ function AddAccount({
               2
             </span>
             <span className="text-[13px] text-ink-muted">
-              Paste the address the browser lands on, even if the page fails to load.
+              Paste the address you land on, even an error page
             </span>
           </label>
           <input

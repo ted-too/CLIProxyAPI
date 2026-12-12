@@ -7,7 +7,15 @@ import { Digits, Segmented } from "@/components/analytics-dashboard/ui";
 import { PageHeader } from "@/components/page-header";
 import { Shell } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { BrandAvatar, BrandIcon, Empty, Loading, Tip, providerColor } from "@/components/ui";
+import {
+  BrandAvatar,
+  BrandIcon,
+  Empty,
+  Loading,
+  Tip,
+  TipRows,
+  providerColor,
+} from "@/components/ui";
 import { compact, lifetime, maskLabel, percent } from "@/lib/format";
 import { cacheQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
@@ -61,35 +69,40 @@ const shortDay = new Intl.DateTimeFormat(undefined, {
 });
 
 /** What the models table says about how long a model's prompts stay cached, and why. */
-function cacheLasts(entry: CacheLifetime | undefined): { label: string; tip: string } {
+function cacheLasts(entry: CacheLifetime | undefined): { label: string; tip: ReactNode } {
   const named = Object.entries(entry?.written_seconds ?? {})
     .map(([seconds, tokens]) => ({ seconds: Number(seconds), tokens }))
     .filter((write) => write.tokens > 0)
     .sort((a, b) => a.seconds - b.seconds);
   const written = named.reduce((sum, write) => sum + write.tokens, 0);
   if (written > 0) {
-    const shares = named
-      .map(
-        (write) => `${percent((write.tokens / written) * 100, 0)} for ${lifetime(write.seconds)}`,
-      )
-      .join(", ");
     return {
       label:
         named.length === 1
           ? lifetime(named[0].seconds)
           : `${lifetime(named[0].seconds)} – ${lifetime(named[named.length - 1].seconds)}`,
-      tip: `Set by each request. Of what was written, ${shares}. A conversation keeps its account for as long as most of its own prompt lasts.`,
+      tip: (
+        <span className="flex flex-col gap-1.5">
+          <span>Written for</span>
+          <TipRows
+            rows={named.map((write) => ({
+              label: lifetime(write.seconds),
+              value: percent((write.tokens / written) * 100, 0),
+            }))}
+          />
+        </span>
+      ),
     };
   }
   if (entry?.known) {
     return {
       label: lifetime(entry.seconds),
-      tip: "Learned from your traffic: turns come back uncached after a longer pause. A conversation quiet for longer than this goes to whichever account is next in line.",
+      tip: "Learned from your traffic",
     };
   }
   return {
     label: "–",
-    tip: "Not known yet. The hub learns it from how turns come back after a pause. Until then a conversation keeps its account.",
+    tip: "Not learned yet",
   };
 }
 
@@ -128,7 +141,7 @@ function CachePage() {
       <div className="page-content" style={cache.isPlaceholderData ? { opacity: 0.6 } : undefined}>
         <PageHeader
           title="Cache"
-          sub="Prompt tokens read from cache instead of sent again"
+          sub="Prompt tokens read from cache"
           actions={
             <Segmented
               label="Period"
@@ -169,15 +182,12 @@ function CachePage() {
                   <Figure label="Sent uncached" title="Input tokens billed at the full rate.">
                     {compact(report.total.uncached_tokens)}
                   </Figure>
-                  <Figure
-                    label="Written to cache"
-                    title="Tokens stored so later turns can read them back."
-                  >
+                  <Figure label="Written to cache">
                     {compact(report.total.cache_write_tokens)}
                   </Figure>
                   <Figure
                     label="Conversations moved"
-                    title="Times a conversation changed account and had to send its history again."
+                    title="Account changes that resent the history"
                   >
                     {report.moves}
                     {report.resent_tokens > 0 && (
@@ -430,7 +440,7 @@ function CachePage() {
 
             {!report.persisted && (
               <p className="text-xs text-ink-subtle">
-                The hub's store is off, so these tallies last only until it restarts.
+                Store off: tallies reset when the hub restarts
               </p>
             )}
           </>
@@ -460,7 +470,7 @@ function DayChart({ days }: { days: Day[] }) {
           <div
             key={day.date}
             className="group flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5"
-            title={`${shortDay.format(Date.parse(day.date))}: ${compact(day.uncached)} tokens uncached, ${percent(day.rate, 1)} of ${compact(day.input)} read from cache`}
+            title={`${shortDay.format(Date.parse(day.date))} · ${compact(day.uncached)} uncached · ${percent(day.rate, 1)} of ${compact(day.input)} from cache`}
           >
             {days.length <= 14 && (
               <span className="text-[11px] tabular-nums text-ink-muted">
@@ -487,8 +497,7 @@ function DayChart({ days }: { days: Day[] }) {
         ))}
       </div>
       <figcaption className="mt-3 text-xs text-ink-subtle">
-        Bars are tokens sent at the full rate; the tallest is {compact(peak)}. The figure above each
-        is the share of that day's input read from cache.
+        Peak {compact(peak)}. Numbers above bars: % from cache.
       </figcaption>
     </figure>
   );

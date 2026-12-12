@@ -169,6 +169,29 @@ export function Tip({
   );
 }
 
+/** A tip's figures as label and value rows: the label muted on the left, the value on the right. */
+export function TipRows({
+  rows,
+}: {
+  rows: { label: string; value: ReactNode; mark?: ReactNode }[];
+}) {
+  // When any row has a mark, every row keeps its place, so the labels line up.
+  const marked = rows.some((row) => row.mark);
+  return (
+    <span className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 leading-[1.35] tabular-nums">
+      {rows.map((row) => (
+        <span key={row.label} className="contents">
+          <span className="flex items-center gap-2 text-white/55">
+            {marked && <span className="flex w-1.5 shrink-0 justify-center">{row.mark}</span>}
+            {row.label}
+          </span>
+          <span className="text-right">{row.value}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 const PILL_CLASS: Record<PillTone, string> = {
   bad: "badge badge-del",
   banked: "badge badge-add",
@@ -193,7 +216,7 @@ export function Pill({
   tone: PillTone;
   icon?: ReactNode;
   children?: ReactNode;
-  tip?: string;
+  tip?: ReactNode;
 }) {
   const pill = (
     <span

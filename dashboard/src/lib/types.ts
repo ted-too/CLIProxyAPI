@@ -287,7 +287,8 @@ export type ProblemKind =
   | "request"
   | "truncated"
   | "network"
-  | "moved";
+  | "moved"
+  | "unknown_model";
 
 /** One line of what went wrong: tries that failed the same way, or a conversation that changed account. */
 export type Problem = {
@@ -309,6 +310,38 @@ export type Problem = {
   /** For a move: the kind of failure that came before it, when one was seen. */
   cause?: ProblemKind | string;
 };
+
+/** One model the hub offers through a provider's accounts. */
+export type ProviderModel = {
+  id: string;
+  display_name?: string;
+  context_length?: number;
+  reasoning?: string[] | null;
+  /** The accounts that serve it. */
+  accounts: string[];
+  /** An account listed it itself. */
+  reported: boolean;
+  /** The hub's built-in catalogue has it. */
+  in_catalogue: boolean;
+};
+
+/** What the hub can do with one provider, and the models it offers through it. */
+export type ProviderReport = {
+  provider: string;
+  /** Enabled accounts. */
+  accounts: number;
+  /** Whether the hub can read this provider's limits at all. */
+  reads_limits: boolean;
+  /** Whether its accounts can say which models they have. */
+  lists_models: boolean;
+  /** The oldest of its accounts' model lists. */
+  models_read_at?: string;
+  /** Accounts that have not given a model list. */
+  models_unread?: string[] | null;
+  models: ProviderModel[];
+};
+
+export type ProvidersReport = { generated_at: string; providers: ProviderReport[] };
 
 export type ActivityReport = {
   generated_at: string;
