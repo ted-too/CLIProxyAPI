@@ -588,11 +588,13 @@ models the price list does not name).
 | `days[]` | One entry per day, used or not: `date`, the figures, `conversations` and `providers[]` for that day. |
 | `providers[]` | `provider`, the figures, `conversations`. |
 | `models[]` | `provider`, `model`, `priced`, the figures, and `days[]` for the days it was used. |
-| `accounts[]` | `auth_index`, `provider`, `label`, the figures, `conversations`, `first_date`, `days[]`, `estimated`, and once the owner has set a price `monthly_cost` and `plan_cost`. |
+| `accounts[]` | `auth_index`, `provider`, `label`, the figures, `conversations`, `first_date`, `days[]`, `estimated`, `plan_days`, and once the owner has set a price `monthly_cost` and `plan_cost`. |
 
-`plan_cost` is the monthly price over the days from the account's first use in
-the range to the range's end. `estimated` is set when part of an account's
-cost is priced at its provider's mix of models rather than its own.
+`plan_days` counts the days from the account's first use in the range to the
+range's end, leaving out days when none of its use could be priced, and
+`plan_cost` is the monthly price over those days. `estimated` is set when part
+of an account's cost is priced at its provider's mix of models rather than its
+own.
 
 ### `GET /v8/management/providers`
 

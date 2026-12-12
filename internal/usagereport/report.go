@@ -122,10 +122,15 @@ type Account struct {
 	// provider served that day.
 	Estimated bool `json:"estimated,omitempty"`
 	// MonthlyCost is what the owner said the account costs a month, and
-	// PlanCost that price over the days from the account's first use in
-	// the range to its end. Both are absent until the owner says.
+	// PlanCost that price over PlanDays. Both are absent until the owner
+	// says.
 	MonthlyCost *float64 `json:"monthly_cost,omitempty"`
 	PlanCost    *float64 `json:"plan_cost,omitempty"`
+	// PlanDays are the days the account is charged for when its price is
+	// set against its use: from its first use in the range to the range's
+	// end, leaving out days when none of its use could be priced. Those
+	// days add nothing to its cost, so they are not held against it.
+	PlanDays int `json:"plan_days"`
 	// FirstDate is the first day in the range the account was used.
 	FirstDate string       `json:"first_date"`
 	Days      []DayFigures `json:"days"`
@@ -189,6 +194,8 @@ func Build(in Inputs) Report {
 	models := make(map[modelKey]*Model)
 	accounts := make(map[string]*Account)
 	firstDay := make(map[string]int)
+	// unpricedDays counts, for each account, the days none of its use had a price.
+	unpricedDays := make(map[string]int)
 
 	for index, day := range in.Days {
 		out := Day{Date: day.Date, Providers: []Provider{}}
@@ -261,6 +268,9 @@ func Build(in Inputs) Report {
 				account.Estimated = true
 			}
 			figures.Requests = tally.Totals.Requests
+			if figures.UnpricedTokens > 0 && figures.Cost == (Cost{}) {
+				unpricedDays[tally.AuthID]++
+			}
 			account.Figures.add(figures)
 			account.Conversations += tally.Conversations
 			account.Days = append(account.Days, DayFigures{Date: day.Date, Figures: figures.sum()})
@@ -295,9 +305,10 @@ func Build(in Inputs) Report {
 	}
 	for id, account := range accounts {
 		account.Figures = account.Figures.sum()
+		account.PlanDays = len(in.Days) - firstDay[id] - unpricedDays[id]
 		if in.MonthlyCost != nil {
 			if monthly, set := in.MonthlyCost(id); set {
-				plan := math.Round(monthly*float64(len(in.Days)-firstDay[id])/daysPerMonth*100) / 100
+				plan := math.Round(monthly*float64(account.PlanDays)/daysPerMonth*100) / 100
 				account.MonthlyCost, account.PlanCost = &monthly, &plan
 			}
 		}

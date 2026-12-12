@@ -115,7 +115,7 @@ func TestBuildPricesWhatWasUsed(t *testing.T) {
 	if account.AuthIndex != "idx-one" || !near(account.Cost.Total, 282) || account.Estimated || account.Requests != 15 || account.FirstDate != "2026-12-11" {
 		t.Fatalf("account %+v", account)
 	}
-	if account.MonthlyCost == nil || *account.MonthlyCost != monthly || account.PlanCost == nil || *account.PlanCost != 20 {
+	if account.PlanDays != 2 || account.MonthlyCost == nil || *account.MonthlyCost != monthly || account.PlanCost == nil || *account.PlanCost != 20 {
 		t.Fatalf("account's price %v plan cost %v", account.MonthlyCost, account.PlanCost)
 	}
 }
@@ -182,5 +182,26 @@ func TestUseWithNoModelOnRecordIsCountedAndNotPriced(t *testing.T) {
 	account := report.Accounts[0]
 	if account.Tokens.Total != 5*million || !near(account.Cost.Total, 2) || account.UnpricedTokens != 3*million || !account.Estimated {
 		t.Fatalf("account %+v", account)
+	}
+}
+
+func TestADayThatCouldNotBePricedIsNotHeldAgainstAnAccount(t *testing.T) {
+	million := int64(1_000_000)
+	use := cachehealth.Totals{Requests: 1, UncachedTokens: million}
+	byAccount := []cachehealth.UsageTally{{AuthID: "one", AuthIndex: "idx-one", Provider: "claude", Totals: use}}
+	// Three days of use. On the first, no model was recorded, so none of it has a price.
+	report := Build(Inputs{
+		Prices: table,
+		Days: []cachehealth.UsageDay{
+			{Date: "2026-12-10", Accounts: byAccount},
+			{Date: "2026-12-11", Accounts: byAccount, Models: []cachehealth.UsageTally{{Provider: "claude", Model: "small", Totals: use}}},
+			{Date: "2026-12-12", Accounts: byAccount, Models: []cachehealth.UsageTally{{Provider: "claude", Model: "small", Totals: use}}},
+		},
+		MonthlyCost: func(string) (float64, bool) { return 304.375, true },
+	})
+	account := report.Accounts[0]
+	// Its price is set against the two days its use could be valued.
+	if account.FirstDate != "2026-12-10" || account.PlanDays != 2 || account.PlanCost == nil || *account.PlanCost != 20 || !near(account.Cost.Total, 2) {
+		t.Fatalf("account %+v plan cost %v", account, account.PlanCost)
 	}
 }
