@@ -153,3 +153,34 @@ func TestAnAccountNotTalliedByModelIsPricedAtItsProvidersMix(t *testing.T) {
 		t.Fatalf("total %+v", report.Total)
 	}
 }
+
+func TestUseWithNoModelOnRecordIsCountedAndNotPriced(t *testing.T) {
+	million := int64(1_000_000)
+	// The account used 5M that day and only 2M of it was tallied by model.
+	report := Build(Inputs{
+		Prices: table,
+		Days: []cachehealth.UsageDay{{Date: "2026-12-10",
+			Accounts: []cachehealth.UsageTally{
+				{AuthID: "one", AuthIndex: "idx-one", Provider: "claude", Totals: cachehealth.Totals{Requests: 5, UncachedTokens: 5 * million}},
+			},
+			Models: []cachehealth.UsageTally{
+				{Provider: "claude", Model: "small", Totals: cachehealth.Totals{Requests: 2, UncachedTokens: 2 * million}},
+			},
+		}},
+	})
+	// The other 3M are in the totals, under no model, at no cost.
+	if total := report.Total; total.Tokens.Total != 5*million || total.Requests != 5 || !near(total.Cost.Total, 2) || total.UnpricedTokens != 3*million {
+		t.Fatalf("total %+v", total)
+	}
+	if len(report.Models) != 2 || report.Models[1].Model != "" || report.Models[1].Priced || report.Models[1].Tokens.Total != 3*million || report.Models[1].Cost.Total != 0 {
+		t.Fatalf("models %+v", report.Models)
+	}
+	if day := report.Days[0]; day.Tokens.Total != 5*million || day.UnpricedTokens != 3*million {
+		t.Fatalf("day %+v", day)
+	}
+	// The account's cost is what could be priced, and it says how much could not.
+	account := report.Accounts[0]
+	if account.Tokens.Total != 5*million || !near(account.Cost.Total, 2) || account.UnpricedTokens != 3*million || !account.Estimated {
+		t.Fatalf("account %+v", account)
+	}
+}

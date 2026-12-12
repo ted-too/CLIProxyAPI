@@ -196,7 +196,7 @@ func Build(in Inputs) Report {
 		// rest is what each model's tally holds beyond the tallies kept by
 		// model on each account: the part no account can be given exactly.
 		rest := make(map[modelKey]cachehealth.Totals, len(day.Models))
-		for _, tally := range day.Models {
+		for _, tally := range withUnrecorded(day) {
 			key := modelKey{tally.Provider, tally.Model}
 			figures, priced := in.price(tally.Provider, tally.Model, tally.Totals)
 			report.Total.add(figures)
@@ -381,7 +381,49 @@ func atMix(t cachehealth.Totals, mix *Figures) Figures {
 		Output:     each(t.OutputTokens, mix.Tokens.Output, mix.Cost.Output),
 	}
 	figures.CacheSavings = each(t.CacheReadTokens, mix.Tokens.CacheRead, mix.CacheSavings)
+	mixTokens := mix.Tokens.Input + mix.Tokens.CacheRead + mix.Tokens.CacheWrite + mix.Tokens.Output
+	figures.UnpricedTokens = int64(each(tokensOf(t).Total, mixTokens, float64(mix.UnpricedTokens)))
 	return figures
+}
+
+// withUnrecorded returns the day's tallies by model, with one more for each
+// provider whose accounts used more than its models account for. Tallies by
+// model began a day after tallies by account, so the first day has use with
+// no model on record. It goes under an empty model name, which has no
+// price: it is counted and costs nothing.
+func withUnrecorded(day cachehealth.UsageDay) []cachehealth.UsageTally {
+	used := make(map[string]cachehealth.Totals)
+	for _, tally := range day.Accounts {
+		used[tally.Provider] = plus(used[tally.Provider], tally.Totals)
+	}
+	recorded := make(map[string]cachehealth.Totals)
+	for _, tally := range day.Models {
+		recorded[tally.Provider] = plus(recorded[tally.Provider], tally.Totals)
+	}
+	models := append([]cachehealth.UsageTally(nil), day.Models...)
+	for provider, totals := range used {
+		left := minus(totals, recorded[provider])
+		if tokensOf(left).Total == 0 {
+			continue
+		}
+		merged := false
+		for i := range models {
+			if models[i].Provider == provider && models[i].Model == "" {
+				models[i].Totals = plus(models[i].Totals, left)
+				merged = true
+			}
+		}
+		if !merged {
+			models = append(models, cachehealth.UsageTally{Provider: provider, Totals: left})
+		}
+	}
+	sort.SliceStable(models, func(i, j int) bool {
+		if models[i].Provider != models[j].Provider {
+			return models[i].Provider < models[j].Provider
+		}
+		return models[i].Model < models[j].Model
+	})
+	return models
 }
 
 func plus(a, b cachehealth.Totals) cachehealth.Totals {
