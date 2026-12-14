@@ -16,8 +16,9 @@ import (
 // the account look smaller. Every model's tokens count the same, though
 // providers charge models differently against a limit, so two accounts that
 // carried different work can differ either way. What is measured belongs to
-// the plan, not to the size the owner set, so setting a size leaves it alone;
-// old evidence fades instead, so a changed plan shows within a few weeks.
+// the plan, not to the size the owner set, so setting a size leaves it alone.
+// An account that reports a different plan starts over. Old evidence fades
+// too, so a plan that changes under the same name shows within a few weeks.
 const (
 	// fadeMeasuredPercent is how much observed movement is kept at full
 	// weight. Past it the totals are halved, which keeps their ratio and lets

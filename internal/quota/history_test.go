@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/kvstore"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
@@ -440,6 +441,53 @@ func TestSettingAPlanSizeKeepsWhatWasMeasured(t *testing.T) {
 	reading(tracker, "a", testNow.Add(30*time.Minute), weekly(20, "2026-12-21T07:00:00Z"))
 	if got := measured(); got == nil || got.TokensPerPercent != 1_000_000 || got.Percent != 5 {
 		t.Fatalf("across a week boundary: %+v", got)
+	}
+}
+
+// planSource answers every read with one weekly window and the plan it is
+// set to.
+type planSource struct {
+	plan string
+	used float64
+}
+
+func (*planSource) Provider() string { return "claude" }
+
+func (p *planSource) Fetch(context.Context, Client, *coreauth.Auth, *config.Config) ([]Window, []BankedReset, string, error) {
+	return []Window{weekly(p.used, "2026-12-14T07:00:00Z")}, nil, p.plan, nil
+}
+
+func TestAChangedPlanStartsItsMeasuredSizeOver(t *testing.T) {
+	ctx := context.Background()
+	auth := &coreauth.Auth{ID: "a", Provider: "claude"}
+	source := &planSource{plan: "small", used: 10}
+	tracker := NewTracker(source)
+	tracker.Bind(&fakeCreds{auths: []*coreauth.Auth{auth}}, nil)
+	measured := func() *Measured {
+		tracker.mu.Lock()
+		defer tracker.mu.Unlock()
+		return tracker.measuredLocked("a")
+	}
+	tracker.RefreshAll(ctx, true)
+	tracker.mu.Lock()
+	tracker.countTokensLocked("a", tokens("a", "claude-opus-5-5", 4_000_000, 0, 0))
+	tracker.mu.Unlock()
+	source.used = 14
+	tracker.RefreshAll(ctx, true)
+	if got := measured(); got == nil || got.TokensPerPercent != 1_000_000 {
+		t.Fatalf("on the first plan: %+v", got)
+	}
+
+	// A read that says the same plan keeps the evidence. One that says another
+	// plan drops it: a percent of the new plan is a different amount of work.
+	tracker.RefreshAll(ctx, true)
+	if got := measured(); got == nil {
+		t.Fatal("the same plan read again lost what was measured")
+	}
+	source.plan = "large"
+	tracker.RefreshAll(ctx, true)
+	if got := measured(); got != nil {
+		t.Fatalf("after the plan changed: %+v", got)
 	}
 }
 

@@ -338,6 +338,10 @@ func (t *Tracker) refresh(ctx context.Context, creds Credentials, source Source,
 	snapshot.Action = nil
 	snapshot.CheckedAt = now
 	snapshot.UsageAt = now
+	if snapshot.Plan != "" && plan != "" && plan != snapshot.Plan {
+		// What a percent took on the plan before says nothing about this one.
+		delete(t.measures, auth.ID)
+	}
 	snapshot.Plan = plan
 	snapshot.Windows = windows
 	snapshot.BankedResets = resets

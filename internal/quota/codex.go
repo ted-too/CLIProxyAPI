@@ -15,10 +15,13 @@ import (
 
 // CodexSource reads the ChatGPT subscription limits Codex draws on.
 //
-// ChatGPT reports a rate limit as up to two windows, a shorter "primary" one
-// and a longer "secondary" one, each with its own length. Nothing here
-// assumes what those lengths are: a window's kind and label come from the
-// length the account reports.
+// ChatGPT reports a rate limit as up to two windows, in a "primary" and a
+// "secondary" slot, each with its own length. Which limit sits in which slot
+// depends on the plan: one with a weekly limit alone reports it in the slot
+// where another plan reports its 5-hour one. So nothing here goes by the
+// slot or assumes a length. A window's ID, kind and label all come from the
+// length the account reports, and a limit keeps its history, pace and
+// reserve when the plan changes around it.
 type CodexSource struct {
 	// BaseURL overrides the ChatGPT origin (tests).
 	BaseURL string
@@ -27,13 +30,11 @@ type CodexSource struct {
 // Provider implements Source.
 func (CodexSource) Provider() string { return "codex" }
 
-// The two windows of a ChatGPT rate limit, by the names ChatGPT gives them.
-const (
-	codexWindowPrimary   = "primary"
-	codexWindowSecondary = "secondary"
-	// codexResetCredits is the one kind of banked reset ChatGPT reports.
-	codexResetCredits = "rate_limit_reset_credits"
-)
+// codexSlots are the two places ChatGPT reports a window of a rate limit.
+var codexSlots = []string{"primary", "secondary"}
+
+// codexResetCredits is the one kind of banked reset ChatGPT reports.
+const codexResetCredits = "rate_limit_reset_credits"
 
 // Fetch implements Source.
 func (s CodexSource) Fetch(ctx context.Context, client Client, auth *coreauth.Auth, _ *config.Config) ([]Window, []BankedReset, string, error) {
@@ -86,16 +87,13 @@ func parseCodexUsage(data []byte, now time.Time) ([]Window, []BankedReset, strin
 // labels, and the window then only counts for models named like it.
 func codexRateLimit(limit ojson.Result, prefix, name string, now time.Time) []Window {
 	var windows []Window
-	for _, slot := range []struct{ field, id string }{
-		{"primary_window", codexWindowPrimary},
-		{"secondary_window", codexWindowSecondary},
-	} {
-		node := limit.Get(slot.field)
+	for _, slot := range codexSlots {
+		node := limit.Get(slot + "_window")
 		length := time.Duration(node.Get("limit_window_seconds").Int()) * time.Second
 		if !node.IsObject() || length <= 0 {
 			continue
 		}
-		w := codexWindow(prefix+slot.id, name, length, node.Get("used_percent").Float())
+		w := codexWindow(prefix, name, length, node.Get("used_percent").Float())
 		switch {
 		case node.Get("reset_at").Int() > 0:
 			resets := time.Unix(node.Get("reset_at").Int(), 0).UTC()
@@ -110,22 +108,28 @@ func codexRateLimit(limit ojson.Result, prefix, name string, now time.Time) []Wi
 }
 
 // codexWindow describes a window by its length: under a day it is a session
-// limit, from a day up a long one.
-func codexWindow(id, name string, length time.Duration, used float64) Window {
-	w := Window{ID: id, Kind: KindWeekly, UsedPercent: clampPercent(used)}
+// limit, from a day up a long one. The ID is the length too ("5h", "7d"), so
+// the same limit is the same window in whichever slot it is reported.
+func codexWindow(prefix, name string, length time.Duration, used float64) Window {
+	w := Window{Kind: KindWeekly, UsedPercent: clampPercent(used)}
 	if length < 24*time.Hour {
 		w.Kind = KindSession
 	}
 	switch {
-	case length == 7*24*time.Hour:
-		w.Label = "Weekly limit"
 	case length >= 24*time.Hour && length%(24*time.Hour) == 0:
-		w.Label = fmt.Sprintf("%d-day limit", int(length/(24*time.Hour)))
+		days := int(length / (24 * time.Hour))
+		w.ID, w.Label = fmt.Sprintf("%dd", days), fmt.Sprintf("%d-day limit", days)
+		if days == 7 {
+			w.Label = "Weekly limit"
+		}
 	case length >= time.Hour && length%time.Hour == 0:
-		w.Label = fmt.Sprintf("%d-hour limit", int(length/time.Hour))
+		hours := int(length / time.Hour)
+		w.ID, w.Label = fmt.Sprintf("%dh", hours), fmt.Sprintf("%d-hour limit", hours)
 	default:
-		w.Label = fmt.Sprintf("%d-minute limit", int(length/time.Minute))
+		minutes := int(length / time.Minute)
+		w.ID, w.Label = fmt.Sprintf("%dm", minutes), fmt.Sprintf("%d-minute limit", minutes)
 	}
+	w.ID = prefix + w.ID
 	if name != "" {
 		w.Label = name + " " + strings.ToLower(w.Label[:1]) + w.Label[1:]
 		w.Models = []string{strings.ToLower(name)}
@@ -145,14 +149,14 @@ func (CodexSource) Observe(auth *coreauth.Auth) ([]Window, time.Time) {
 		signals[strings.ToLower(key)] = strings.TrimSpace(value)
 	}
 	var windows []Window
-	for _, id := range []string{codexWindowPrimary, codexWindowSecondary} {
-		prefix := "x-codex-" + id + "-"
+	for _, slot := range codexSlots {
+		prefix := "x-codex-" + slot + "-"
 		used, errUsed := strconv.ParseFloat(signals[prefix+"used-percent"], 64)
 		minutes, errMinutes := strconv.ParseInt(signals[prefix+"window-minutes"], 10, 64)
 		if errUsed != nil || errMinutes != nil || minutes <= 0 {
 			continue
 		}
-		w := codexWindow(id, "", time.Duration(minutes)*time.Minute, used)
+		w := codexWindow("", "", time.Duration(minutes)*time.Minute, used)
 		if epoch, errEpoch := strconv.ParseInt(signals[prefix+"reset-at"], 10, 64); errEpoch == nil && epoch > 0 {
 			resets := time.Unix(epoch, 0).UTC()
 			w.ResetsAt = &resets
