@@ -333,6 +333,100 @@ export function drainSeries(
   return out;
 }
 
+/**
+ * A short limit, such as a 5-hour one, as the projection carries it. It holds
+ * no allowance of its own: work on the account fills it alongside the weekly
+ * limit, and while it is full the account takes nothing.
+ */
+export type ShortLimit = {
+  used: number;
+  /** When it refills; null while its clock has not started. */
+  resetsAt: number | null;
+  reserve: number;
+  /** Points of this limit that one point of the account's weekly limit costs. 0 while history is too thin to say. */
+  perWeekly: number;
+  /** How long it runs from first use to refill. */
+  length: number;
+};
+
+const SHORT_LENGTH = 5 * HOUR;
+/** A cost measured on less than half a short limit's worth of use is noise. */
+const MIN_SHORT_RISE = 50;
+/** Readings of one short window give reset times this close together. */
+const SAME_WINDOW = 10 * MINUTE;
+
+type ShortMeasure = { short: number; weekly: number; length: number };
+
+/** What the rises of one short limit cost the account's weekly limit, over the kept history. */
+function measureShort(points: HistoryPoint[], weekly: Step[]): ShortMeasure {
+  const measure: ShortMeasure = { short: 0, weekly: 0, length: 0 };
+  for (const [index, point] of points.entries()) {
+    const t = point.t * 1000;
+    const reset = (point.r ?? 0) * 1000;
+    if (reset > t) measure.length = Math.max(measure.length, reset - t);
+    const next = points[index + 1];
+    if (!next || next.u <= point.u) continue;
+    // A rise from one window into the next is not one window's use.
+    if (reset > t && Math.abs((next.r ?? 0) * 1000 - reset) > SAME_WINDOW) continue;
+    const before = valueAt(weekly, t);
+    const after = valueAt(weekly, next.t * 1000);
+    if (before === null || after === null || after < before) continue;
+    measure.short += next.u - point.u;
+    measure.weekly += after - before;
+  }
+  return measure;
+}
+
+/**
+ * Each account's short limits for a family, with what they cost measured from
+ * history. An account with too little use of its own takes the figure of the
+ * provider's other accounts of its size. Lists line up with `pool`.
+ */
+export function shortLimits(
+  pool: PoolAccount[],
+  series: Step[][],
+  history: Map<string, AccountHistory>,
+  now: number,
+): ShortLimit[][] {
+  const own = new Map<string, ShortMeasure>();
+  const shared = new Map<string, ShortMeasure>();
+  for (const [index, account] of pool.entries()) {
+    for (const window of history.get(account.authIndex)?.windows ?? []) {
+      if (window.kind !== "session") continue;
+      const measure = measureShort(window.points, series[index] ?? []);
+      own.set(`${account.authIndex}|${window.id}`, measure);
+      const key = `${account.size}|${window.id}`;
+      const sum = shared.get(key) ?? { short: 0, weekly: 0, length: 0 };
+      shared.set(key, {
+        short: sum.short + measure.short,
+        weekly: sum.weekly + measure.weekly,
+        length: Math.max(sum.length, measure.length),
+      });
+    }
+  }
+  const cost = (measure: ShortMeasure | undefined) =>
+    measure && measure.short >= MIN_SHORT_RISE && measure.weekly > 0
+      ? measure.short / measure.weekly
+      : 0;
+  return pool.map((account) =>
+    account.session.map((window) => {
+      const mine = own.get(`${account.authIndex}|${window.id}`);
+      const others = shared.get(`${account.size}|${window.id}`);
+      const reset = parseTime(window.resets_at);
+      const running = reset !== null && reset > now;
+      // The first reading of a window comes a few minutes into it.
+      const length = Math.round((others?.length ?? 0) / (30 * MINUTE)) * 30 * MINUTE;
+      return {
+        used: running || reset === null ? window.used_percent : 0,
+        resetsAt: running ? reset : null,
+        reserve: window.reserve_percent ?? 0,
+        perWeekly: cost(mine) || cost(others),
+        length: length > 0 ? length : SHORT_LENGTH,
+      };
+    }),
+  );
+}
+
 export type Projection = {
   /** Pool percent left from now on. */
   line: Vertex[];
@@ -344,6 +438,8 @@ export type Projection = {
   reserveReached: number | null;
   /** When every account is out at once; null when that does not happen in the span. */
   poolEmpty: number | null;
+  /** Stretches when allowance is left but every account that has it waits on a short limit. `until` is null when one runs past the span. */
+  stalls: { t: number; until: number | null }[];
   nextReset: { t: number; gain: number; authIndex: string } | null;
 };
 
@@ -354,7 +450,21 @@ type Simulated = {
   deadline: number | null;
   reserve: number;
   size: number;
+  short: ShortLimit[];
 };
+
+const NONE = 1e-9;
+
+/** Weekly points an account's short limits leave it, down to their reserves or to nothing. */
+function shortRoom(account: Simulated, keepReserve: boolean): number {
+  let room = Infinity;
+  for (const limit of account.short) {
+    const left = 100 - (keepReserve ? limit.reserve : 0) - limit.used;
+    if (left <= NONE) return 0;
+    if (limit.perWeekly > 0) room = Math.min(room, left / limit.perWeekly);
+  }
+  return room;
+}
 
 /** The earliest moment an account's unused allowance would be lost, as the hub ranks it. */
 function deadlineOf(account: PoolAccount, now: number): number | null {
@@ -375,35 +485,50 @@ function pick(
   accounts: Simulated[],
 ): { account: Simulated; room: number; intoReserve: boolean } | null {
   let best: Simulated | null = null;
+  let room = 0;
   for (const account of accounts) {
-    if (account.used >= 100 - account.reserve) continue;
-    if (!best || (account.deadline ?? Infinity) < (best.deadline ?? Infinity)) best = account;
+    const free = Math.min(100 - account.reserve - account.used, shortRoom(account, true));
+    if (free <= NONE) continue;
+    if (!best || (account.deadline ?? Infinity) < (best.deadline ?? Infinity)) {
+      best = account;
+      room = free;
+    }
   }
-  if (best) return { account: best, room: 100 - best.reserve - best.used, intoReserve: false };
+  if (best) return { account: best, room, intoReserve: false };
   for (const account of accounts) {
-    if (account.used < 100 && (!best || account.used < best.used)) best = account;
+    const free = Math.min(100 - account.used, shortRoom(account, false));
+    if (free <= NONE) continue;
+    if (!best || account.used < best.used) {
+      best = account;
+      room = free;
+    }
   }
-  return best ? { account: best, room: 100 - best.used, intoReserve: true } : null;
+  // An account passed over for its short limit's reserve may still be above its weekly one.
+  return best ? { account: best, room, intoReserve: best.used >= 100 - best.reserve - NONE } : null;
 }
 
 /**
  * Carries the pool forward at a steady rate. Work goes where the hub would
  * send it, each limit refills at its reset time, and banked resets are left
- * alone because redeeming one is your call.
+ * alone because redeeming one is your call. `limits` are each account's short
+ * limits, in the order of `pool`: an account whose short limit is full takes
+ * nothing until it refills, and work that finds no account is not done.
  */
 export function project(
   pool: PoolAccount[],
   perHour: number,
   now: number,
   until: number,
+  limits: ShortLimit[][] = [],
 ): Projection {
-  const accounts: Simulated[] = pool.map((account) => ({
+  const accounts: Simulated[] = pool.map((account, index) => ({
     authIndex: account.authIndex,
     used: account.used,
     resetsAt: account.resetsAt,
     deadline: deadlineOf(account, now),
     reserve: account.reserve,
     size: account.size,
+    short: (limits[index] ?? []).map((limit) => ({ ...limit })),
   }));
   const remaining = () =>
     accounts.reduce((sum, account) => sum + account.size * (100 - account.used), 0);
@@ -414,6 +539,7 @@ export function project(
     firstEmpty: null,
     reserveReached: null,
     poolEmpty: null,
+    stalls: [],
     nextReset: null,
   };
   const mark = (t: number) => {
@@ -423,24 +549,42 @@ export function project(
   };
   mark(now);
   let t = now;
+  let stall: Projection["stalls"][number] | null = null;
   while (t < until) {
     let next = Math.min(t + PROJECTION_STEP, until);
     for (const account of accounts) {
-      if (account.resetsAt !== null && account.resetsAt > t && account.resetsAt < next)
-        next = account.resetsAt;
+      for (const at of [account.resetsAt, ...account.short.map((limit) => limit.resetsAt)])
+        if (at !== null && at > t && at < next) next = at;
     }
-    let demand = perHour * ((next - t) / HOUR);
-    while (demand > 1e-9) {
+    const asked = perHour * ((next - t) / HOUR);
+    let demand = asked;
+    while (demand > NONE) {
       const choice = pick(accounts);
       if (!choice) {
-        projection.poolEmpty ??= t;
+        if (accounts.every((account) => account.used >= 100 - NONE)) projection.poolEmpty ??= t;
+        else if (!stall) {
+          // It begins where the step's work stopped being taken.
+          stall = { t: t + (1 - demand / asked) * (next - t), until: null };
+          projection.stalls.push(stall);
+        }
         break;
+      }
+      if (stall) {
+        stall.until = t;
+        stall = null;
       }
       if (choice.intoReserve) projection.reserveReached ??= t;
       // Demand and room are in pool points; an account fills at 1/size of that.
       const take = Math.min(demand, choice.room * choice.account.size);
-      choice.account.used += take / choice.account.size;
+      const spent = take / choice.account.size;
+      choice.account.used += spent;
       demand -= take;
+      for (const limit of choice.account.short) {
+        if (limit.perWeekly <= 0) continue;
+        limit.used = Math.min(100, limit.used + spent * limit.perWeekly);
+        // An unused short limit starts its clock when it is first used.
+        limit.resetsAt ??= t + limit.length;
+      }
       if (choice.account.resetsAt === null) {
         // An unused limit starts its week when it is first used.
         choice.account.resetsAt = t + WEEK;
@@ -453,6 +597,13 @@ export function project(
     }
     t = next;
     mark(t);
+    for (const account of accounts) {
+      for (const limit of account.short) {
+        if (limit.resetsAt === null || limit.resetsAt > t) continue;
+        limit.used = 0;
+        limit.resetsAt = null;
+      }
+    }
     let gain = 0;
     for (const account of accounts) {
       if (account.resetsAt === null || account.resetsAt > t) continue;

@@ -9,10 +9,13 @@ import {
   poolAccounts,
   poolSeries,
   project,
+  shortLimits,
   tightestWindow,
   valueAt,
   type Family,
   type PoolAccount,
+  type Projection,
+  type ShortLimit,
 } from "./pool";
 import type { AccountHistory, QuotaReport, QuotaWindow } from "./types";
 
@@ -411,6 +414,117 @@ describe("projection", () => {
     expect(projection.firstEmpty).toBeNull();
     expect(projection.events).toEqual([{ t: NOW + DAY, gain: 30 }]);
     expect(projection.line.at(-1)?.v).toBe(100);
+  });
+});
+
+describe("short limits", () => {
+  const short = (extra: Partial<ShortLimit> = {}): ShortLimit => ({
+    used: 0,
+    resetsAt: null,
+    reserve: 0,
+    perWeekly: 0,
+    length: 5 * HOUR,
+    ...extra,
+  });
+  const leftAt = (projection: Projection, authIndex: string, t: number) =>
+    projection.accounts[authIndex]?.find((vertex) => vertex.t === t)?.v;
+
+  it("leaves an account alone while its short limit is full", () => {
+    const projection = project([account("a", 50, 3 * DAY)], 4, NOW, NOW + 4 * HOUR, [
+      [short({ used: 100, resetsAt: NOW + 2 * HOUR })],
+    ]);
+    expect(projection.stalls).toEqual([{ t: NOW, until: NOW + 2 * HOUR }]);
+    expect(leftAt(projection, "a", NOW + 2 * HOUR)).toBe(50);
+    // Two hours of work at 4% an hour once it is back.
+    expect(projection.line.at(-1)?.v).toBeCloseTo(42);
+    expect(projection.poolEmpty).toBeNull();
+  });
+
+  it("fills a short limit as work lands and rests the account until it refills", () => {
+    // One full short limit is a tenth of the week, and its clock starts with the first work.
+    const projection = project([account("a", 0, 3 * DAY)], 5, NOW, NOW + 6 * HOUR, [
+      [short({ perWeekly: 10 })],
+    ]);
+    expect(projection.stalls).toEqual([{ t: NOW + 2 * HOUR, until: NOW + 5 * HOUR }]);
+    expect(leftAt(projection, "a", NOW + 5 * HOUR)).toBeCloseTo(90);
+    expect(leftAt(projection, "a", NOW + 6 * HOUR)).toBeCloseTo(85);
+  });
+
+  it("sends work elsewhere while an account waits, and back to it after", () => {
+    const projection = project(
+      [account("soon", 0, DAY), account("late", 0, 5 * DAY)],
+      4,
+      NOW,
+      NOW + 5 * HOUR,
+      [[short({ used: 100, resetsAt: NOW + 3 * HOUR })], []],
+    );
+    expect(projection.stalls).toEqual([]);
+    expect(leftAt(projection, "late", NOW + 5 * HOUR)).toBeCloseTo(88);
+    expect(leftAt(projection, "soon", NOW + 5 * HOUR)).toBeCloseTo(92);
+  });
+
+  // Two 3-hour windows: 100 points in the first, 60 so far in the second, while the week rose 20.
+  const first = NOW - 4 * HOUR;
+  const second = NOW + HOUR;
+  const busyHistory: AccountHistory = {
+    auth_index: "busy",
+    provider: "claude",
+    label: "busy",
+    windows: [
+      {
+        id: "five_hour",
+        kind: "session",
+        points: [
+          { t: seconds(NOW - 7 * HOUR + 5 * 60_000), u: 0, r: seconds(first) },
+          { t: seconds(NOW - 6 * HOUR), u: 50, r: seconds(first) },
+          { t: seconds(NOW - 5 * HOUR), u: 100, r: seconds(first) },
+          { t: seconds(NOW - 4 * HOUR), u: 0 },
+          { t: seconds(NOW - 2 * HOUR + 5 * 60_000), u: 20, r: seconds(second) },
+          { t: seconds(NOW - HOUR), u: 60, r: seconds(second) },
+        ],
+      },
+    ],
+  };
+  const busyWeek = [
+    { t: NOW - 7 * HOUR + 5 * 60_000, v: 10 },
+    { t: NOW - 6 * HOUR, v: 16 },
+    { t: NOW - 5 * HOUR, v: 22 },
+    { t: NOW - 2 * HOUR + 5 * 60_000, v: 25 },
+    { t: NOW - HOUR, v: 30 },
+  ];
+  const window = (used: number, resetsInMs: number | null): QuotaWindow => ({
+    id: "five_hour",
+    kind: "session",
+    label: "5-hour limit",
+    used_percent: used,
+    reserve_percent: 20,
+    ...(resetsInMs === null ? {} : { resets_at: iso(NOW + resetsInMs) }),
+  });
+
+  it("measures what a short limit costs the week, and how long it runs, from history", () => {
+    const busy = account("busy", 30, 3 * DAY, { size: 5, session: [window(60, HOUR)] });
+    expect(shortLimits([busy], [busyWeek], new Map([["busy", busyHistory]]), NOW)).toEqual([
+      [{ used: 60, resetsAt: second, reserve: 20, perWeekly: 8, length: 3 * HOUR }],
+    ]);
+  });
+
+  it("gives an account with no use of its own the figure of others its size", () => {
+    const busy = account("busy", 30, 3 * DAY, { size: 5, session: [window(60, HOUR)] });
+    // Its last reading is of a window that has since refilled.
+    const quiet = account("quiet", 0, null, { size: 5, session: [window(100, -HOUR)] });
+    const larger = account("larger", 0, null, { size: 10, session: [window(0, null)] });
+    const limits = shortLimits(
+      [busy, quiet, larger],
+      [busyWeek, [], []],
+      new Map([["busy", busyHistory]]),
+      NOW,
+    );
+    expect(limits[1]).toEqual([
+      { used: 0, resetsAt: null, reserve: 20, perWeekly: 8, length: 3 * HOUR },
+    ]);
+    expect(limits[2]).toEqual([
+      { used: 0, resetsAt: null, reserve: 20, perWeekly: 0, length: 5 * HOUR },
+    ]);
   });
 });
 

@@ -46,6 +46,7 @@ import {
   poolAccounts,
   poolSeries,
   project,
+  shortLimits,
   valueAt,
   type Family,
   type PoolAccount,
@@ -65,6 +66,7 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 /** Figures such as "pool empty" look this far ahead, however little of it the chart shows. */
 const OUTLOOK = 14 * DAY;
+const MINUTE = 60_000;
 const SERIES_COLORS = Array.from({ length: 8 }, (_, index) => `var(--series-${index + 1})`);
 
 export type QuotaView = "pool" | "accounts" | "drain";
@@ -158,7 +160,8 @@ export function ProviderSection({
     const pool = poolSeries(series, from, Math.min(now, to), sizes);
     const burn = burnRate(series, now, burnHours * HOUR, sizes);
     const rate = burn.perHour * future;
-    const projection = project(accounts, rate, now, Math.max(to, now + OUTLOOK));
+    const limits = shortLimits(accounts, series, history, now);
+    const projection = project(accounts, rate, now, Math.max(to, now + OUTLOOK), limits);
     const drain = drainSeries(series, from, Math.min(now, to), sizes);
     return { listed, accounts, series, pool, burn, rate, projection, drain };
   }, [report, provider, family, now, history, credentials, from, to, burnHours, future]);
@@ -227,6 +230,8 @@ export function ProviderSection({
     .toSorted((a, b) => a.t - b.t)
     .slice(0, 4);
   const notYet = burn.known ? "14d+" : "–";
+  // A stall under way is on the rows and in the line of limits coming back.
+  const stall = projection.stalls.find((candidate) => candidate.t > now + MINUTE);
   const paused = listed.filter((account) => credentials.get(account.authIndex)?.disabled === true);
   const pausedLeft = paused.reduce(
     (sum, account) => sum + (account.weekly.length > 0 ? account.size * (100 - account.used) : 0),
@@ -455,13 +460,27 @@ export function ProviderSection({
             <span className="text-sm text-ink-subtle">· +{Math.round(pausedLeft)}% paused</span>
           )}
         </div>
-        <dl className="grid grid-cols-2 gap-x-10 gap-y-3 sm:grid-cols-4">
+        <dl
+          className={`grid grid-cols-2 gap-x-10 gap-y-3 ${stall ? "sm:grid-cols-3 lg:grid-cols-5" : "sm:grid-cols-4"}`}
+        >
           <Stat
             label={`Burn · ${burn.known && burn.spanMs < burnHours * HOUR - 5 * 60_000 ? span(burn.spanMs) : `${burnHours}h`}`}
             title="Pool use per hour, in one account's weeks"
           >
             {burn.known ? `${percent(burn.perHour, 1)}/h` : "–"}
           </Stat>
+          {stall && (
+            <Stat
+              label="Next stall"
+              title={
+                stall.until === null
+                  ? "Every account waits on a 5-hour limit, at this burn"
+                  : `Every account waits on a 5-hour limit until ${shortWhen(stall.until, now)}, at this burn`
+              }
+            >
+              {shortWhen(stall.t, now)}
+            </Stat>
+          )}
           <Stat label="Reserves hit" title="When every account is down to its reserve">
             {projection.reserveReached === null
               ? notYet

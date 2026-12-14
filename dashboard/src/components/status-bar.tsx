@@ -16,12 +16,11 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { familyName } from "@/components/limits";
 import { problemKind } from "@/components/problems";
-import { BrandIcon, Tip } from "@/components/ui";
+import { Tip } from "@/components/ui";
 import { failingNow } from "@/lib/activity";
 import { ApiError } from "@/lib/api";
-import { maskLabel, parseTime, providerName, shortWhen } from "@/lib/format";
+import { maskLabel, parseTime, shortWhen } from "@/lib/format";
 import { useHubInfo } from "@/lib/hub-info";
 import { activityQuery, credentialsQuery, quotaQuery } from "@/lib/queries";
 import { useSession } from "@/lib/session";
@@ -32,9 +31,7 @@ type Tone = "warning" | "critical";
 type Item = {
   key: string;
   tone: Tone;
-  /** A status icon, or the provider whose logo stands for it. */
-  Icon?: LucideIcon;
-  brand?: string;
+  Icon: LucideIcon;
   /** One or two words; the rest is in the tip. */
   label: string;
   /** What the tip opens with. */
@@ -130,13 +127,11 @@ export function StatusBar() {
 
   // An account is named once, under the most pressing thing about it.
   const named = new Set<string>();
-  const paused = new Set<string>();
   for (const file of credentials.data?.files ?? []) {
     const resting = (file.cooldowns ?? []).length > 0 || file.quota_blocked === true;
     if (file.disabled) {
       // Paused is the owner's own choice.
       named.add(file.auth_index);
-      paused.add(file.auth_index);
     } else if (file.requires_sign_in) {
       named.add(file.auth_index);
       add(
@@ -210,29 +205,6 @@ export function StatusBar() {
       `${name(advice.label)}${by === null ? "" : ` by ${shortWhen(by, now)}`}`,
     );
   }
-  // A group of models whose every account is used up: requests for it fail.
-  // An account in its reserve still takes them, a paused one is not in play,
-  // and one that has not been read is not known to be full.
-  for (const routing of report?.routing ?? []) {
-    const order = routing.order.filter((entry) => !paused.has(entry.auth_index));
-    if (order.length === 0 || !order.every((entry) => entry.basis === "exhausted")) continue;
-    const models = routing.models ?? [];
-    const family = models.length > 0 ? familyName(models, routing.provider) : "";
-    add(
-      {
-        key: `full:${routing.provider}:${models.join(",")}`,
-        tone: "critical",
-        brand: routing.provider,
-        label: family ? `${family} full` : "Full",
-        what: "Requests fail until a refill",
-        provider: routing.provider,
-      },
-      family
-        ? `${providerName(routing.provider)}, ${family} models`
-        : providerName(routing.provider),
-    );
-  }
-
   const list = [...items.values()];
   // Nothing wrong, nothing shown.
   if (!down && list.length === 0) return null;
@@ -293,13 +265,7 @@ export function StatusBar() {
                 <li key={item.key} className="min-w-0">
                   <Tip text={`${item.what}: ${item.detail.join(", ")}`} tabStop={false}>
                     <Chip item={item}>
-                      {item.brand ? (
-                        <BrandIcon provider={item.brand} size={16} />
-                      ) : (
-                        item.Icon && (
-                          <item.Icon aria-hidden size={16} className={TONE_TEXT[item.tone]} />
-                        )
-                      )}
+                      <item.Icon aria-hidden size={16} className={TONE_TEXT[item.tone]} />
                       <span className="sr-only whitespace-nowrap @3xl:not-sr-only">
                         {item.label}
                       </span>

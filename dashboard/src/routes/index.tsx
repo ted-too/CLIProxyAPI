@@ -286,7 +286,9 @@ function QuotaPage() {
               Read on use or on page open, at most every{" "}
               {Math.round(report.min_refresh_interval_seconds / 60)} min per account.
               <br />
-              Projections skip banked resets and 5-hour limits.
+              Projections skip banked resets.
+              <br />A 5-hour limit holds no allowance of its own: while it is full, the account
+              waits.
             </p>
           </details>
         )}
